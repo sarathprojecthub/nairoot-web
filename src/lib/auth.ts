@@ -13,7 +13,7 @@
 // -----------------------------------------------------------------------------
 
 import {
-  createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut,
+  createUserWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut,
 } from 'firebase/auth';
 import { auth } from './firebase';
 import {
@@ -52,6 +52,8 @@ export async function signUpWithEmail(email: string, password: string, phone = '
         policyAcceptedVersion: POLICY_VERSION,
       },
     );
+    // Best effort: the profile becomes discoverable once the email is verified.
+    if (auth.currentUser) await sendEmailVerification(auth.currentUser).catch(() => {});
     return uid;
   } finally {
     setAuthMutationPending(false);
@@ -68,7 +70,21 @@ export async function signInWithEmail(email: string, password: string): Promise<
   return uid;
 }
 
+/** Request a recovery email without revealing whether the account exists. */
+export async function requestPasswordReset(email: string): Promise<void> {
+  try {
+    await sendPasswordResetEmail(auth, email.trim());
+  } catch (error) {
+    if ((error as { code?: string })?.code !== 'auth/user-not-found') throw error;
+  }
+}
+
 /** Sign out. */
 export async function logout(): Promise<void> {
   await signOut(auth);
+  try {
+    for (const key of Object.keys(window.sessionStorage)) {
+      if (key.startsWith('tnr.chatRetry:')) window.sessionStorage.removeItem(key);
+    }
+  } catch { /* browser storage may be unavailable */ }
 }

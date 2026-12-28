@@ -85,7 +85,9 @@ function ConversationDetail({ admin, conversationId }: { admin: AdminRecord; con
         conversationId,
         participantUids,
       });
-      const loaded = await fetchConversationMessages(conversationId);
+      const caseId = window.prompt('Enter the assigned moderation case ID.')?.trim();
+      if (!caseId) return;
+      const loaded = await fetchConversationMessages(conversationId, caseId);
       setMessages(loaded);
       setAuditReady(true);
     } catch (err) {

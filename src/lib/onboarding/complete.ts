@@ -1,26 +1,11 @@
-// ─────────────────────────────────────────────────────────────────────────────
-// Complete Profile — writes the SAME Firestore documents Android creates.
-//
-// Byte-for-byte mirror of the production write sequence in Android
-// app/(onboarding)/preview.tsx handleComplete():
-//   1. users/{uid}     — private doc (updateUserProfile)
-//   2. profiles/{uid}  — public, discoverable doc (upsertProfile)
-//   3. users/{uid}.isOnboarded = true (completeOnboarding)
-//   4. delete onboardingDrafts/{uid}  (best-effort)
-//
-// The public profile sets isVisible:true + numeric age + createdAt, which is
-// exactly what the shared Discover query (isVisible==true, orderBy createdAt)
-// needs — so the profile appears immediately in BOTH Android and Website Discover.
-// ─────────────────────────────────────────────────────────────────────────────
-
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, runTransaction } from 'firebase/firestore';
 import { db } from '../firebase';
 import { omitUndefined } from './firestore';
 import { calculateProfileQuality } from './quality';
-import { updateUserProfile, completeOnboarding } from '../user';
 import { deleteOnboardingDraft } from './draft';
 import type { OnboardingData } from './data';
 import { normalizeProfilePhotosForWrite } from '../profileEdit';
+import { refreshEmailVerified } from '../emailVerification';
 
 const PROFILES = 'profiles';
 
@@ -34,26 +19,8 @@ function lookingForSentence(data: OnboardingData): string {
   return `${who}${range}`;
 }
 
-// Mirror of Android profileService.upsertProfile: create on first write
-// (with uid/createdAt), update otherwise. Strips undefined fields.
-async function upsertProfile(uid: string, data: Record<string, unknown>): Promise<void> {
-  const ref = doc(db, PROFILES, uid);
-  const snap = await getDoc(ref);
-  const now = Date.now();
-
-  const raw = snap.exists()
-    ? { ...data, updatedAt: now }
-    : { ...data, uid, createdAt: now, updatedAt: now };
-  const payload = omitUndefined(raw);
-
-  if (snap.exists()) {
-    await updateDoc(ref, payload);
-  } else {
-    await setDoc(ref, payload);
-  }
-}
-
 export async function completeProfile(uid: string, data: OnboardingData): Promise<void> {
+  const emailVerified = await refreshEmailVerified().catch(() => false);
   const photoURLs = normalizeProfilePhotosForWrite(data.photos, { requirePhoto: true });
 
   const profileQuality = calculateProfileQuality({
@@ -67,8 +34,7 @@ export async function completeProfile(uid: string, data: OnboardingData): Promis
   });
 
   // Phase 1 + 2 mirror — write private user doc + public profile in parallel.
-  await Promise.all([
-    updateUserProfile(uid, {
+  const privateData = omitUndefined({
       name: data.name,
       dob: data.dob,
       age: data.age,
@@ -85,8 +51,8 @@ export async function completeProfile(uid: string, data: OnboardingData): Promis
       income: data.income,
       horoscopePreference: data.horoscopePreference || undefined,
       creatingFor: data.creatingFor || undefined,
-    }),
-    upsertProfile(uid, {
+    });
+  const publicData = omitUndefined({
       name: data.name,
       dob: data.dob,
       age: data.age,
@@ -107,7 +73,9 @@ export async function completeProfile(uid: string, data: OnboardingData): Promis
       activityStatus: 'active-this-week',
       isPremium: false,
       isConcierge: false,
-      isVisible: true,
+      // Discover requires a verified email (enforced by security rules).
+      isVisible: emailVerified,
+      discoverHold: emailVerified ? undefined : 'email_verification',
       profileQuality,
       maritalStatus: data.maritalStatus || undefined,
       motherTongue: data.motherTongue,
@@ -125,10 +93,23 @@ export async function completeProfile(uid: string, data: OnboardingData): Promis
         ? { question: data.promptQuestion, answer: data.promptAnswer || '' }
         : undefined,
       creatingFor: data.creatingFor || undefined,
-    }),
-  ]);
-
-  // Phase 3 mirror — mark onboarding complete + clean up the draft.
-  await completeOnboarding(uid);
+    });
+  const userRef = doc(db, 'users', uid);
+  const profileRef = doc(db, PROFILES, uid);
+  await runTransaction(db, async tx => {
+    const account = await tx.get(userRef);
+    const existing = await tx.get(profileRef);
+    if (!account.exists()) throw new Error('Sign in again to finish setting up your account.');
+    if (account.data()?.isOnboarded && existing.exists()) return;
+    const now = Date.now();
+    if (existing.exists()) {
+      const editable: Record<string, unknown> = { ...publicData, updatedAt: now };
+      for (const key of ['isVisible', 'discoverHold', 'isPremium', 'isConcierge', 'verifiedFields', 'profileQuality']) delete editable[key];
+      tx.update(profileRef, editable);
+    } else {
+      tx.set(profileRef, { ...publicData, uid, createdAt: now, updatedAt: now });
+    }
+    tx.update(userRef, { ...privateData, isOnboarded: true, lastActive: now });
+  });
   await deleteOnboardingDraft(uid).catch(() => {});
 }

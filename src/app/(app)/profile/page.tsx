@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { ProfilePhoto } from '@/components/ProfilePhoto';
+import { memberRequest } from '@/lib/memberApi';
+import { normalizeIndianPhone } from '@/lib/phoneIndex';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import {
   FieldLabel, Hint, TextField, TextArea, ChipGroup, PrimaryButton,
@@ -15,27 +18,85 @@ import {
   fetchEditableProfile, saveProfileEdits, setProfileVisibility, type LoadedProfile,
 } from '@/lib/profileEdit';
 import { uploadUserPhoto, isCloudinaryConfigured } from '@/lib/cloudinary';
+import {
+  VERIFY_EMAIL_TO_SHOW_PROFILE, confirmEmailVerification, emailVerificationErrorMessage,
+  isPermissionDenied, sendVerificationEmail,
+} from '@/lib/emailVerification';
 
 const MARITAL_LABELS = MARITAL_OPTIONS.map((o) => o.label);
 const maritalValue = (label: string) => MARITAL_OPTIONS.find((o) => o.label === label)?.value ?? '';
 
 export default function ProfileEditPage() {
+  const { uid, isOnboarded, loading, phone } = useCurrentUser();
+  return <ProfileEdit key={uid ?? 'signed-out'} uid={uid} isOnboarded={isOnboarded} loading={loading} phone={phone} />;
+}
+
+function ProfileEdit({ uid, isOnboarded, loading, phone }: Pick<ReturnType<typeof useCurrentUser>, 'uid' | 'isOnboarded' | 'loading' | 'phone'>) {
   const router = useRouter();
-  const { uid, isOnboarded, loading } = useCurrentUser();
   const [profile, setProfile] = useState<LoadedProfile | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
   const [uploadingSlot, setUploadingSlot] = useState<number | null>(null);
+  const [holdBusy, setHoldBusy] = useState<'send' | 'check' | null>(null);
+  const [holdNote, setHoldNote] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
   const targetPhotoSlot = useRef(0);
+
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [eligibilityMessage, setEligibilityMessage] = useState('');
+  const [eligibilityBusy, setEligibilityBusy] = useState(false);
+  async function saveDateOfBirth() {
+    if (eligibilityBusy) return;
+    setEligibilityBusy(true);
+    setEligibilityMessage('');
+    try {
+      const result = await memberRequest<{ dob: string; age: number }>('adult-profile', JSON.stringify({ dob: dateOfBirth }));
+      setProfile(current => current ? { ...current, ...result } : current);
+      setEligibilityMessage('Date of birth saved.');
+    } catch (error) {
+      setEligibilityMessage(error instanceof Error ? error.message : 'Could not save date of birth.');
+    } finally {
+      setEligibilityBusy(false);
+    }
+  }
+
+  const [contactEdit, setContactEdit] = useState<string | null>(null);
+  const [contactBusy, setContactBusy] = useState(false);
+  const [contactError, setContactError] = useState('');
+  const changingContact = useRef(false);
+  async function saveContact() {
+    if (changingContact.current) return;
+    changingContact.current = true;
+    setContactBusy(true);
+    setContactError('');
+    try {
+      const { phone: value } = normalizeIndianPhone(contactEdit ?? phone ?? '');
+      await memberRequest('contact', JSON.stringify({ phone: value }));
+      setContactEdit(null);
+      setFlash('Contact number saved.');
+    } catch (error) {
+      setContactError(error instanceof Error ? error.message : 'Could not save the contact number.');
+    } finally {
+      changingContact.current = false;
+      setContactBusy(false);
+    }
+  }
 
   // Gate: must be a completed member to edit.
   useEffect(() => {
     if (loading || !uid) return;
     if (!isOnboarded) { router.replace('/onboarding'); return; }
-    fetchEditableProfile(uid).then((p) => { if (p) setProfile(p); else setNotFound(true); });
-  }, [loading, uid, isOnboarded, router]);
+    let active = true;
+    fetchEditableProfile(uid).then(p => {
+      if (!active) return;
+      if (p) setProfile(p);
+      else setNotFound(true);
+    }).catch(() => { if (active) setLoadError(true); });
+    return () => { active = false; };
+  }, [loading, uid, isOnboarded, router, loadAttempt]);
 
   const set = useCallback(<K extends keyof LoadedProfile>(k: K, v: LoadedProfile[K]) => {
     setProfile((prev) => (prev ? { ...prev, [k]: v } : prev));
@@ -74,9 +135,47 @@ export default function ProfileEditPage() {
     try {
       await setProfileVisibility(uid, next);
       set('isVisible', next);
+      set('discoverHold', undefined);
       flashMsg(next ? 'Profile is now visible' : 'Profile hidden from Discover');
+    } catch (err) {
+      if (next && isPermissionDenied(err)) setHoldNote(VERIFY_EMAIL_TO_SHOW_PROFILE);
+      flashMsg(next && isPermissionDenied(err) ? 'Verify your email first' : 'Could not update visibility');
+    }
+  }
+
+  async function resendVerification() {
+    if (holdBusy) return;
+    setHoldBusy('send');
+    setHoldNote('');
+    try {
+      await sendVerificationEmail();
+      setHoldNote('Verification email sent. Check your inbox and spam folder.');
+    } catch (err) {
+      setHoldNote(emailVerificationErrorMessage((err as { code?: string } | null)?.code));
+    } finally {
+      setHoldBusy(null);
+    }
+  }
+
+  async function checkVerification() {
+    if (holdBusy || !uid) return;
+    setHoldBusy('check');
+    setHoldNote('');
+    try {
+      const { verified, published } = await confirmEmailVerification(uid);
+      if (published) {
+        set('isVisible', true);
+        set('discoverHold', undefined);
+        flashMsg('Email verified. Your profile now appears in Discover.');
+      } else {
+        setHoldNote(verified
+          ? 'Your email is verified. Use the Hidden/Visible button to appear in Discover.'
+          : 'Not verified yet. Open the link in the email we sent, then try again.');
+      }
     } catch {
-      flashMsg('Could not update visibility');
+      setHoldNote('Could not check verification status. Please try again.');
+    } finally {
+      setHoldBusy(null);
     }
   }
 
@@ -85,7 +184,7 @@ export default function ProfileEditPage() {
     const previousUrl = profile.photos[slotIndex];
     setUploadingSlot(slotIndex);
     try {
-      const url = await uploadUserPhoto(file, uid, slotIndex);
+      const url = await uploadUserPhoto(file, uid);
       const next = [...profile.photos];
       next[slotIndex] = url;
       const photos = next.filter(Boolean);
@@ -114,6 +213,13 @@ export default function ProfileEditPage() {
       flashMsg(e instanceof Error ? e.message : 'Could not remove photo');
     }
   }
+
+  if (loadError) return (
+    <div className="mx-auto max-w-xl py-12">
+      <p role="alert" className="text-sm text-ink">We could not load your profile. Check your connection and try again.</p>
+      <button type="button" className="mt-3 underline" onClick={() => { setLoadError(false); setLoadAttempt(value => value + 1); }}>Retry</button>
+    </div>
+  );
 
   if (loading || (!profile && !notFound)) {
     return <div className="flex min-h-[50vh] items-center justify-center text-stone-400">Loading…</div>;
@@ -147,6 +253,28 @@ export default function ProfileEditPage() {
         </button>
       </div>
 
+      {profile.discoverHold === 'email_verification' || holdNote ? (
+        <section className="mb-8 rounded-2xl border border-line-strong bg-ivory-deep p-4">
+          {profile.discoverHold === 'email_verification' ? (
+            <>
+              <p className="font-semibold text-charcoal">Verify your email to appear in Discover</p>
+              <p className="mt-1 text-sm text-ink/70">
+                Your profile is ready but hidden until you verify your email. Open the link we sent you, then choose “I’ve verified”.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button onClick={resendVerification} disabled={!!holdBusy} className="rounded-full border border-maroon px-4 py-2 text-sm font-semibold text-maroon disabled:opacity-60">
+                  {holdBusy === 'send' ? 'Sending…' : 'Resend email'}
+                </button>
+                <button onClick={checkVerification} disabled={!!holdBusy} className="rounded-full border border-maroon px-4 py-2 text-sm font-semibold text-maroon disabled:opacity-60">
+                  {holdBusy === 'check' ? 'Checking…' : 'I’ve verified'}
+                </button>
+              </div>
+            </>
+          ) : null}
+          {holdNote ? <p className="mt-2 text-sm text-ink/70">{holdNote}</p> : null}
+        </section>
+      ) : null}
+
       {/* Photos */}
       <section className="mb-8">
         <FieldLabel>Photos</FieldLabel>
@@ -156,8 +284,7 @@ export default function ProfileEditPage() {
             const canUseSlot = i <= profile.photos.length;
             return url ? (
               <div key={i} className="relative">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={url} alt={i === 0 ? 'Primary profile photo' : `Photo ${i + 1}`} className={`aspect-[4/5] w-full rounded-xl object-cover ${i === 0 ? 'ring-2 ring-gold' : ''}`} />
+                <ProfilePhoto src={url} name={i === 0 ? 'Primary profile photo' : `Photo ${i + 1}`} seed={String(i)} rounded="rounded-xl" className={`aspect-[4/5] w-full ${i === 0 ? 'ring-2 ring-gold' : ''}`} />
                 {i === 0 ? (
                   <span className="absolute left-1.5 top-1.5 rounded-full bg-maroon/90 px-2 py-1 text-[10px] font-semibold text-cream">Primary</span>
                 ) : (
@@ -182,6 +309,25 @@ export default function ProfileEditPage() {
         <input ref={fileRef} type="file" accept="image/*" className="hidden"
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void addPhoto(f, targetPhotoSlot.current); e.target.value = ''; }} />
         {!isCloudinaryConfigured() && <Hint>Photo upload is not configured (Cloudinary env not set).</Hint>}
+      </section>
+
+      {!profile.dob && (
+        <section className="mb-6 space-y-2">
+          <label htmlFor="eligibility-dob" className="block text-sm font-medium">Date of birth</label>
+          <p className="text-sm text-muted">Add the profile holder’s date of birth to use matchmaking.</p>
+          <input type="date" id="eligibility-dob" value={dateOfBirth} onChange={event => setDateOfBirth(event.target.value)} />
+          <button type="button" className="ml-3 underline" onClick={saveDateOfBirth} disabled={eligibilityBusy || !dateOfBirth}>Save date of birth</button>
+        </section>
+      )}
+      {eligibilityMessage && <p role="status" className="mb-3 text-sm">{eligibilityMessage}</p>}
+
+      <section className="space-y-2">
+        <label htmlFor="private-contact" className="block text-sm font-medium">Private contact number (unverified)</label>
+        <input id="private-contact" type="tel" value={contactEdit ?? phone ?? ''} onChange={event => setContactEdit(event.target.value)}
+          className="rounded-lg border border-line bg-cream px-3 py-2" disabled={contactBusy} />
+        <button type="button" className="ml-3 text-sm text-maroon underline" disabled={contactBusy || !contactEdit?.trim()}
+          onClick={saveContact}>{contactBusy ? 'Saving…' : 'Save contact number'}</button>
+        {contactError && <p role="alert" className="text-sm text-red-700">{contactError}</p>}
       </section>
 
       {/* Fields */}

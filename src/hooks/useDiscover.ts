@@ -1,10 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fetchDiscoverPage, fetchDiscoverMeta, type Cursor } from '@/lib/profiles';
+import { fetchDiscoverPage, type Cursor } from '@/lib/profiles';
+import { mergeDiscoverProfiles } from '@/lib/discoverPagination';
+import { useUid } from './useUid';
 import type { Profile } from '@/lib/types';
 
 export function useDiscover() {
+  const uid = useUid();
+  const [owner, setOwner] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -12,56 +16,63 @@ export function useDiscover() {
   const [hasMore, setHasMore] = useState(false);
 
   const cursorRef = useRef<Cursor>(null);
-  const startedRef = useRef(false);
+  const generation = useRef(0);
   // Guards against overlapping loadInitial calls — e.g. 'visibilitychange'
   // and 'focus' both firing when the tab regains focus.
   const inFlightRef = useRef(false);
+  const pageInFlight = useRef(false);
 
   const loadInitial = useCallback(async () => {
-    if (inFlightRef.current) return;
+    if (!uid || inFlightRef.current) return;
     inFlightRef.current = true;
+    const request = ++generation.current;
+    pageInFlight.current = false;
+    setOwner(uid);
     setLoading(true);
+    setLoadingMore(false);
+    setProfiles([]);
+    setHasMore(false);
     setError(null);
     try {
-      // Fetched fresh (not cached) so a block/hide recorded elsewhere — another
-      // tab, the mobile app — during a long-lived session is honored rather
-      // than working off a stale snapshot. users/{uid} is a small doc; the
-      // extra read per page is worth the correctness guarantee.
-      const meta = await fetchDiscoverMeta();
-      const page = await fetchDiscoverPage(null, meta);
+      const page = await fetchDiscoverPage(null);
+      if (request !== generation.current) return;
       setProfiles(page.profiles);
       cursorRef.current = page.cursor;
       setHasMore(page.hasMore);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (request === generation.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
-      inFlightRef.current = false;
+      if (request === generation.current) { setLoading(false); inFlightRef.current = false; }
     }
-  }, []);
+  }, [uid]);
 
   const loadMore = useCallback(async () => {
-    if (!hasMore || loadingMore) return;
+    if (!uid || owner !== uid || !hasMore || pageInFlight.current || inFlightRef.current) return;
+    const pageGeneration = generation.current;
+    pageInFlight.current = true;
     setLoadingMore(true);
     try {
-      // Re-resolved on every page for the same reason as loadInitial above —
-      // never reuse a cached blockedUids/hiddenProfileIds snapshot.
-      const meta = await fetchDiscoverMeta();
-      const page = await fetchDiscoverPage(cursorRef.current, meta);
-      setProfiles((prev) => [...prev, ...page.profiles]);
+      const page = await fetchDiscoverPage(cursorRef.current);
+      if (generation.current !== pageGeneration) return;
+      setProfiles(previous => mergeDiscoverProfiles(previous, page.profiles));
+      setError(null);
       cursorRef.current = page.cursor;
       setHasMore(page.hasMore);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (generation.current === pageGeneration) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoadingMore(false);
+      if (generation.current === pageGeneration) {
+        pageInFlight.current = false;
+        setLoadingMore(false);
+      }
     }
-  }, [hasMore, loadingMore]);
+  }, [hasMore, owner, uid]);
 
   useEffect(() => {
-    if (startedRef.current) return; // guard React 18/19 StrictMode double-effect
-    startedRef.current = true;
-    void loadInitial();
+    let active = true;
+    const invalidate = () => { generation.current++; inFlightRef.current = false; pageInFlight.current = false; };
+    queueMicrotask(() => { if (active) void loadInitial(); });
+    return () => { active = false; invalidate(); };
   }, [loadInitial]);
 
   // Re-fetch when the tab/window becomes active again so a profile deleted
@@ -82,5 +93,9 @@ export function useDiscover() {
     };
   }, [loadInitial]);
 
-  return { profiles, loading, loadingMore, error, hasMore, loadMore, reload: loadInitial };
+  const current = !!uid && owner === uid;
+  return { profiles: current ? profiles : [], loading: !current || loading,
+    loadingMore: current && loadingMore, error: current ? error : null, hasMore: current && hasMore,
+    loadMore, reload: loadInitial };
+
 }

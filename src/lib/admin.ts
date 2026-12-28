@@ -3,10 +3,7 @@
 import {
   addDoc,
   collection,
-  collectionGroup,
-  deleteDoc,
   doc,
-  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -20,12 +17,14 @@ import {
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db } from '@/lib/firebase';
+import { auth, db } from '@/lib/firebase';
 
 export type AdminPermission =
   | 'viewDashboard'
   | 'viewUsers'
   | 'viewAccountPII'
+  | 'manageDeletionRequests'
+  | 'manageAccountAccess'
   | 'viewProfiles'
   | 'manageProfiles'
   | 'viewConversations'
@@ -138,7 +137,6 @@ export interface MemberMirrorData {
   introductionsReceived: AdminDoc[];
   acceptedIntroductions: AdminDoc[];
   conversations: AdminDoc[];
-  messagesByConversation: Record<string, AdminDoc[]>;
   profileViewsSent: AdminDoc[];
   profileViewsReceived: AdminDoc[];
   notifications: AdminDoc[];
@@ -158,8 +156,6 @@ export interface AdminSearchResult {
 }
 
 export const ADMIN_PAGE_LIMIT = 50;
-export const MESSAGE_PAGE_LIMIT = 100;
-
 export const ACCESS_REASONS = [
   'Trust & safety review',
   'User support',
@@ -241,11 +237,27 @@ export async function checkAdminRecord(
   }
 }
 
+export async function readAdminEvidence<T>(input: Record<string, unknown>): Promise<T> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Sign in to continue.');
+  const token = await actor.getIdToken();
+  if (actor.uid !== auth.currentUser?.uid) throw new Error('Sign in to continue.');
+  const response = await fetch('/api/admin/read', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input), cache: 'no-store',
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? 'Review access is unavailable.');
+  return result.data as T;
+}
+const projectedCollections = ['users', 'profiles', 'introductions', 'conversations'];
+
 export async function fetchCollectionDocs(
   collectionName: string,
   pageLimit = ADMIN_PAGE_LIMIT,
   preferredOrderFields: string[] = ['updatedAt', 'createdAt'],
 ): Promise<AdminDoc[]> {
+  if (projectedCollections.includes(collectionName)) return readAdminEvidence({ kind: collectionName, limit: pageLimit });
   const ref = collection(db, collectionName);
   let lastError: unknown = null;
 
@@ -271,41 +283,17 @@ export async function fetchConversation(conversationId: string): Promise<AdminDo
 }
 
 export async function fetchDocument(collectionName: string, id: string): Promise<AdminDoc | null> {
+  if (collectionName === 'phoneIndex') return null;
+  if (projectedCollections.includes(collectionName)) {
+    return (await readAdminEvidence<AdminDoc[]>({ kind: collectionName, id }))[0] ?? null;
+  }
   const snap = await getDoc(doc(db, collectionName, id));
   if (!snap.exists()) return null;
   return { id: snap.id, data: snap.data() as Record<string, unknown> };
 }
 
-export async function fetchConversationMessages(conversationId: string): Promise<AdminDoc[]> {
-  const ref = collection(db, 'conversations', conversationId, 'messages');
-  try {
-    const snap = await getDocs(query(ref, orderBy('createdAt', 'asc'), limit(MESSAGE_PAGE_LIMIT)));
-    return snap.docs.map(docToAdminDoc);
-  } catch {
-    const snap = await getDocs(query(ref, limit(MESSAGE_PAGE_LIMIT)));
-    return snap.docs
-      .map(docToAdminDoc)
-      .sort((a, b) => toMillis(a.data.createdAt) - toMillis(b.data.createdAt));
-  }
-}
-
-export async function fetchRecentMessages(): Promise<AdminMessage[]> {
-  try {
-    const snap = await getDocs(query(collectionGroup(db, 'messages'), orderBy('createdAt', 'desc'), limit(MESSAGE_PAGE_LIMIT)));
-    return snap.docs.map((messageSnap) => ({
-      ...docToAdminDoc(messageSnap),
-      conversationId: messageSnap.ref.parent.parent?.id ?? 'unknown',
-    }));
-  } catch {
-    const conversations = await fetchCollectionDocs('conversations', 25, ['updatedAt', 'createdAt']);
-    const nested = await Promise.all(
-      conversations.map(async (conversation) => {
-        const messages = await fetchConversationMessages(conversation.id);
-        return messages.slice(-5).map((message) => ({ ...message, conversationId: conversation.id }));
-      }),
-    );
-    return nested.flat().sort((a, b) => toMillis(b.data.createdAt) - toMillis(a.data.createdAt)).slice(0, MESSAGE_PAGE_LIMIT);
-  }
+export async function fetchConversationMessages(conversationId: string, caseId: string): Promise<AdminDoc[]> {
+  return readAdminEvidence({ kind: 'messages', id: conversationId, caseId });
 }
 
 export async function fetchDashboardMetrics(): Promise<DashboardMetrics> {
@@ -324,7 +312,7 @@ export async function fetchDashboardMetrics(): Promise<DashboardMetrics> {
     safeCount('conversations'),
     safeCount('premiumWaitlist'),
     safeCount('reports'),
-    safeCollectionGroupCount('messages'),
+    safeCount('messages'),
   ]);
 
   const profileDocs = await fetchCollectionDocs('profiles', 200, ['updatedAt', 'createdAt']).catch(() => []);
@@ -360,17 +348,17 @@ export async function resolveAdminMember(uid: string): Promise<AdminMember> {
     shortId(uid);
   const email = getString(user, ['email']) || getString(profile, ['email']);
   const phone = getString(user, ['phone', 'phoneNumber']) || getString(profile, ['phone', 'phoneNumber']);
-  const phoneKey = getString(user, ['phoneKey']) || phoneKeyFromPhone(phone);
+  const phoneKey = getString(user, ['phoneKey']);
   const phoneIndexDoc = phoneKey ? await fetchDocument('phoneIndex', phoneKey).catch(() => null) : null;
   const phoneIndexStatus = !phone
     ? 'No phone found'
     : !phoneKey
-      ? 'Invalid or unsupported phone format'
+      ? 'Private contact with no historical index'
       : !phoneIndexDoc
-        ? 'Missing phoneIndex document'
+        ? 'Historical index record missing'
         : phoneIndexDoc.data.userId === uid
-          ? 'Indexed to this user'
-          : 'Duplicate warning: indexed to another user';
+          ? 'Historical index matches this account'
+          : 'Historical index points to a different account';
   const photoUrl =
     getString(profile, ['photoUrl', 'profilePhoto', 'photo']) ||
     (Array.isArray(profile.photos) && typeof profile.photos[0] === 'string' ? profile.photos[0] : '');
@@ -412,9 +400,9 @@ export async function loadMemberMirror(uid: string): Promise<MemberMirrorData> {
     waitlist,
     auditLogs,
   ] = await Promise.all([
-    safeQueryDocs('introductions', [where('senderId', '==', uid)], 'introductionsSent', sectionErrors),
-    safeQueryDocs('introductions', [where('recipientId', '==', uid)], 'introductionsReceived', sectionErrors),
-    safeQueryDocs('conversations', [where('participants', 'array-contains', uid)], 'conversations', sectionErrors),
+    readAdminEvidence<AdminDoc[]>({ kind: 'introductions', member: uid, direction: 'senderId' }).catch(() => []),
+    readAdminEvidence<AdminDoc[]>({ kind: 'introductions', member: uid, direction: 'recipientId' }).catch(() => []),
+    readAdminEvidence<AdminDoc[]>({ kind: 'conversations', member: uid }).catch(() => []),
     safeQueryDocs('profileViews', [where('viewerUid', '==', uid)], 'profileViewsSent', sectionErrors),
     safeQueryDocs('profileViews', [where('profileUid', '==', uid)], 'profileViewsReceived', sectionErrors),
     safeQueryDocs('notifications', [where('recipientUid', '==', uid)], 'notifications', sectionErrors),
@@ -427,18 +415,6 @@ export async function loadMemberMirror(uid: string): Promise<MemberMirrorData> {
     safeQueryDocs('adminAuditLogs', [where('targetUid', '==', uid)], 'auditLogs', sectionErrors),
   ]);
 
-  const messagesByConversation: Record<string, AdminDoc[]> = {};
-  await Promise.all(
-    conversations.slice(0, 25).map(async (conversation) => {
-      try {
-        messagesByConversation[conversation.id] = await fetchConversationMessages(conversation.id);
-      } catch (error) {
-        sectionErrors[`messages:${conversation.id}`] = errorMessage(error);
-        messagesByConversation[conversation.id] = [];
-      }
-    }),
-  );
-
   const acceptedIntroductions = [...introductionsSent, ...introductionsReceived].filter((intro) =>
     ['accepted', 'matched', 'match'].includes(formatValue(intro.data.status).toLowerCase()),
   );
@@ -449,7 +425,6 @@ export async function loadMemberMirror(uid: string): Promise<MemberMirrorData> {
     introductionsReceived,
     acceptedIntroductions,
     conversations,
-    messagesByConversation,
     profileViewsSent,
     profileViewsReceived,
     notifications,
@@ -563,6 +538,7 @@ export async function createDeletionRequest(
   admin: AdminRecord,
   input: DeletionRequestInput,
 ): Promise<string> {
+  if (!['requested', 'verifying'].includes(input.status)) throw new Error('Start a request in review.');
   const requestRef = doc(collection(db, 'deletionRequests'));
   const userId = input.userId?.trim() ?? '';
   const email = input.email.trim();
@@ -580,7 +556,6 @@ export async function createDeletionRequest(
     adminNotes,
     createdAt: now,
     updatedAt: now,
-    completedAt: input.status === 'completed' ? now : undefined,
     handledByAdminUid: input.status === 'completed' || input.status === 'rejected' ? admin.uid : undefined,
     handledByAdminEmail: input.status === 'completed' || input.status === 'rejected' ? admin.email ?? '' : undefined,
   });
@@ -594,7 +569,6 @@ export async function createDeletionRequest(
       ...payload,
       createdAt: 'serverTimestamp',
       updatedAt: 'serverTimestamp',
-      completedAt: input.status === 'completed' ? 'serverTimestamp' : undefined,
     }),
   });
   await setDoc(requestRef, payload);
@@ -611,12 +585,14 @@ export async function updateDeletionRequest(
   const beforeSnapshot = request.data;
   const nextStatus = updates.status ?? (String(beforeSnapshot.status || 'requested') as DeletionRequestStatus);
   const previousStatus = String(beforeSnapshot.status || '');
+  if (['processing', 'completed'].includes(previousStatus) || !['requested', 'verifying', 'rejected'].includes(nextStatus)) {
+    throw new Error('Only the deletion operator can record processing or completion.');
+  }
   const trimmedNote = adminNote.trim();
   const updatePayload = omitUndefined({
     ...updates,
     adminNotes: updates.adminNotes?.trim(),
     updatedAt: serverTimestamp(),
-    completedAt: nextStatus === 'completed' ? serverTimestamp() : undefined,
     handledByAdminUid: nextStatus === 'completed' || nextStatus === 'rejected' ? admin.uid : undefined,
     handledByAdminEmail: nextStatus === 'completed' || nextStatus === 'rejected' ? admin.email ?? '' : undefined,
   });
@@ -640,94 +616,27 @@ export async function updateDeletionRequest(
   await updateDoc(doc(db, 'deletionRequests', request.id), updatePayload);
 }
 
+export async function applyMemberAdminAction(uid: string, action: 'hide' | 'unhide' | 'review' | 'suspend' | 'restore', reason: string) {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Sign in again to continue.');
+  const token = await actor.getIdToken();
+  if (auth.currentUser?.uid !== actor.uid) throw new Error('Sign in again to continue.');
+  const response = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/status`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, reason }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? 'Could not apply this action.');
+}
+
 export async function setProfileModerationStatus(
-  admin: AdminRecord,
+  _admin: AdminRecord,
   profile: AdminDoc,
   status: 'hidden' | 'visible' | 'under_review',
   reason: string,
 ): Promise<void> {
-  const beforeSnapshot = profile.data;
-  const updates =
-    status === 'visible'
-      ? { moderationStatus: 'visible', isVisible: true, updatedAt: Date.now() }
-      : status === 'hidden'
-        ? { moderationStatus: 'hidden', isVisible: false, updatedAt: Date.now() }
-        : { moderationStatus: 'under_review', updatedAt: Date.now() };
-
-  await updateDoc(doc(db, 'profiles', profile.id), updates);
-  await writeAdminAuditLog(admin, {
-    action: status === 'hidden' ? 'HIDE_PROFILE' : status === 'visible' ? 'UNHIDE_PROFILE' : 'MARK_PROFILE_UNDER_REVIEW',
-    targetUid: profile.id,
-    reason,
-    beforeSnapshot,
-  });
-}
-
-export async function deleteProfileDoc(
-  admin: AdminRecord,
-  profile: AdminDoc,
-  reason: string,
-): Promise<void> {
-  const beforeSnapshot = profile.data;
-  await writeAdminAuditLog(admin, {
-    action: 'DELETE_PROFILE_DOC',
-    targetUid: profile.id,
-    reason,
-    beforeSnapshot,
-  });
-  await deleteDoc(doc(db, 'profiles', profile.id));
-}
-
-export interface BulkDeleteProfileDocsResult {
-  bulkOperationId: string;
-  deleted: string[];
-  failed: Array<{ uid: string; error: string }>;
-}
-
-export async function bulkDeleteProfileDocs({
-  admin,
-  profiles,
-  reason,
-}: {
-  admin: AdminRecord;
-  profiles: AdminDoc[];
-  reason: string;
-}): Promise<BulkDeleteProfileDocsResult> {
-  const bulkOperationId = `bulk_profile_delete_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const selectedCount = profiles.length;
-  const targetUids = profiles.map((profile) => profile.id);
-  const deleted: string[] = [];
-  const failed: Array<{ uid: string; error: string }> = [];
-
-  await writeAdminAuditLog(admin, {
-    action: 'BULK_DELETE_PROFILE_DOCS',
-    reason,
-    selectedCount,
-    targetUids,
-    bulkOperationId,
-  });
-
-  for (const profile of profiles) {
-    try {
-      await writeAdminAuditLog(admin, {
-        action: 'BULK_DELETE_PROFILE_DOC_ITEM',
-        targetUid: profile.id,
-        reason,
-        beforeSnapshot: profile.data,
-        bulkOperationId,
-        selectedCount,
-      });
-      await deleteDoc(doc(db, 'profiles', profile.id));
-      deleted.push(profile.id);
-    } catch (error) {
-      failed.push({
-        uid: profile.id,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-    }
-  }
-
-  return { bulkOperationId, deleted, failed };
+  await applyMemberAdminAction(profile.id, status === 'hidden' ? 'hide' : status === 'visible' ? 'unhide' : 'review', reason);
 }
 
 export function docToAdminDoc(snap: QueryDocumentSnapshot<DocumentData>): AdminDoc {
@@ -873,14 +782,6 @@ export function getString(data: Record<string, unknown>, keys: string[]): string
   return '';
 }
 
-function phoneKeyFromPhone(phone: string): string {
-  const compact = phone.trim().replace(/[\s\-().]/g, '');
-  const digits = compact.startsWith('+') ? compact.slice(1) : compact;
-  if (/^[6-9]\d{9}$/.test(digits)) return `91${digits}`;
-  if (/^91[6-9]\d{9}$/.test(digits)) return digits;
-  return '';
-}
-
 export function getArray(data: Record<string, unknown>, key: string): string[] {
   const value = data[key];
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
@@ -944,21 +845,7 @@ function errorMessage(error: unknown): string {
 }
 
 async function safeCount(collectionName: string): Promise<number | null> {
-  try {
-    const snap = await getCountFromServer(collection(db, collectionName));
-    return snap.data().count;
-  } catch {
-    return null;
-  }
-}
-
-async function safeCollectionGroupCount(collectionName: string): Promise<number | null> {
-  try {
-    const snap = await getCountFromServer(collectionGroup(db, collectionName));
-    return snap.data().count;
-  } catch {
-    return null;
-  }
+  return readAdminEvidence<number>({ kind: 'count', collection: collectionName }).catch(() => null);
 }
 
 function toMillis(value: unknown): number {

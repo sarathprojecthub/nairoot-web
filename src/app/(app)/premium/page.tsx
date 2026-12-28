@@ -30,21 +30,21 @@ type Status = 'checking' | 'idle' | 'joining' | 'joined';
 
 export default function PremiumPage() {
   const { user } = useAuth();
-  const [status, setStatus] = useState<Status>('checking');
+  const [membership, setMembership] = useState<{ uid: string; status: Status } | null>(null);
+  const status = membership && membership.uid === user?.uid ? membership.status : 'checking';
   const [error, setError] = useState<string | null>(null);
 
   // On load, check whether the current user is already on the waitlist.
   useEffect(() => {
     if (!user) return;
     let active = true;
-    setStatus('checking');
     (async () => {
       try {
         const snap = await getDoc(doc(db, 'premiumWaitlist', user.uid));
-        if (active) setStatus(snap.exists() ? 'joined' : 'idle');
+        if (active) setMembership({ uid: user.uid, status: snap.exists() ? 'joined' : 'idle' });
       } catch {
         // Can't read yet (e.g. rules not deployed) — allow an attempt.
-        if (active) setStatus('idle');
+        if (active) setMembership({ uid: user.uid, status: 'idle' });
       }
     })();
     return () => { active = false; };
@@ -53,7 +53,7 @@ export default function PremiumPage() {
   // Idempotent: doc id = uid + setDoc(merge) → re-clicking never duplicates.
   async function join() {
     if (!user || status === 'joining' || status === 'joined') return;
-    setStatus('joining');
+    setMembership({ uid: user.uid, status: 'joining' });
     setError(null);
     try {
       await setDoc(
@@ -68,10 +68,10 @@ export default function PremiumPage() {
         },
         { merge: true },
       );
-      setStatus('joined');
+      setMembership({ uid: user.uid, status: 'joined' });
     } catch {
       setError('Could not join the waitlist just now. Please try again.');
-      setStatus('idle');
+      setMembership({ uid: user.uid, status: 'idle' });
     }
   }
 

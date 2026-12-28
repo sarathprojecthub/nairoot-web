@@ -27,10 +27,11 @@ import {
   type DeletionRequestStatus,
 } from '@/lib/admin';
 
+const intakeStatuses: DeletionRequestStatus[] = ['requested', 'verifying'];
+const reviewStatuses: DeletionRequestStatus[] = [...intakeStatuses, 'rejected'];
 const statuses: DeletionRequestStatus[] = ['requested', 'verifying', 'processing', 'completed', 'rejected'];
 const sources: DeletionRequestSource[] = [
   'email_manual',
-  'android_account_settings',
   'web_delete_account_page',
   'admin_created',
 ];
@@ -53,7 +54,7 @@ const initialCreateForm: DeletionRequestInput = {
 
 export default function AdminDeletionRequestsPage() {
   return (
-    <AdminShell permission="viewUsers">
+    <AdminShell permission="manageDeletionRequests">
       {(admin) => <DeletionRequests admin={admin} />}
     </AdminShell>
   );
@@ -84,7 +85,8 @@ function DeletionRequests({ admin }: { admin: AdminRecord }) {
   }
 
   useEffect(() => {
-    load();
+    const initialLoad = window.setTimeout(() => { void load(); }, 0);
+    return () => window.clearTimeout(initialLoad);
   }, []);
 
   const filtered = useMemo(() => {
@@ -141,8 +143,8 @@ function DeletionRequests({ admin }: { admin: AdminRecord }) {
 
   async function handleUpdate(doc: AdminDoc) {
     const draft = draftFor(doc);
-    if ((draft.status === 'completed' || draft.status === 'rejected') && !draft.actionNote.trim()) {
-      setError('Admin note is required before marking a request completed or rejected.');
+    if (draft.status === 'rejected' && !draft.actionNote.trim()) {
+      setError('Admin note is required before rejecting a request.');
       return;
     }
 
@@ -249,7 +251,7 @@ function DeletionRequests({ admin }: { admin: AdminRecord }) {
               <SelectField
                 label="Status"
                 value={createForm.status}
-                options={statuses}
+                options={intakeStatuses}
                 onChange={(status) => setCreateForm((form) => ({ ...form, status: status as DeletionRequestStatus }))}
               />
             </div>
@@ -337,13 +339,13 @@ function DeletionRequestCard({
       </div>
 
       <div className="mt-5 grid gap-4 lg:grid-cols-[220px_1fr_1fr_auto] lg:items-end">
-        <SelectField label="Status" value={draft.status} options={statuses} onChange={(value) => onDraft({ status: value as DeletionRequestStatus })} />
+        <SelectField label="Status" value={draft.status} options={reviewStatuses} onChange={(value) => onDraft({ status: value as DeletionRequestStatus })} />
         <TextArea label="Admin notes" value={draft.adminNotes} onChange={(adminNotes) => onDraft({ adminNotes })} compact />
         <TextArea label="Reason for this update" value={draft.actionNote} onChange={(actionNote) => onDraft({ actionNote })} compact />
         <button
           type="button"
           onClick={onUpdate}
-          disabled={busy}
+          disabled={busy || status === 'processing' || status === 'completed'}
           className="rounded-full bg-maroon px-5 py-2.5 text-sm font-semibold text-cream disabled:opacity-60"
         >
           {busy ? 'Saving...' : 'Save update'}

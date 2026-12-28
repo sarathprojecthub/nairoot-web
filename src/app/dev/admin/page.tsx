@@ -14,6 +14,6 @@ export const metadata: Metadata = {
 export const dynamic = 'force-dynamic';
 
 export default function DevAdminPage() {
-  if (process.env.DEV_ADMIN_ENABLED !== 'true') notFound();
+  if (process.env.NODE_ENV !== 'development' || process.env.DEV_ADMIN_ENABLED !== 'true') notFound();
   return <AdminConsole />;
 }

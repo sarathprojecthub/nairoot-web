@@ -29,6 +29,7 @@ export default function CommunityGuidelinesPage() {
             'Scams, fraud, or requests for money or financial information.',
             'Threats, violence, or intimidation.',
             'Illegal content or activity of any kind.',
+            'Child sexual abuse and exploitation (CSAE), including child sexual abuse material (CSAM), grooming, and sexual solicitation of minors.',
             'Exploitation or abuse of any member, including minors.',
             'Privacy violations — sharing another member’s personal information without consent.',
             'Spam, unsolicited advertising, or repetitive unwanted messages.',

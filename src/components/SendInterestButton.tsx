@@ -1,35 +1,35 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { sendInterest } from '@/lib/introductions';
 import { useSentInterests } from '@/hooks/useSentInterests';
 
-// Mirrors the Android stableHandleInterest behaviour:
-//  - optimistic flip to "sent" on tap
-//  - rolls back only on a *real* failure (benign races are kept "sent")
-//  - the Firestore subscription confirms and persists across refresh
 export function SendInterestButton({ profileId }: { profileId: string }) {
   const { sentTo, ready } = useSentInterests();
-  const [optimistic, setOptimistic] = useState(false);
+  const [confirmed, setConfirmed] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const sent = confirmed === profileId || sentTo.has(profileId);
 
-  const sent = optimistic || sentTo.has(profileId);
+  useEffect(() => {
+    if (!confirmed) return;
+    const timer = setTimeout(() => setConfirmed(null), 10_000);
+    return () => clearTimeout(timer);
+  }, [confirmed]);
 
   async function handleSend() {
-    if (sent || sending || !ready) return;
+    if (sent || inFlight.current || !ready) return;
+    inFlight.current = true;
     setSending(true);
     setError(null);
-    setOptimistic(true);
     try {
       await sendInterest(profileId);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (msg !== 'interest_already_sent' && msg !== 'already_matched') {
-        setOptimistic(false);
-        setError('Could not send interest. Please try again.');
-      }
+      setConfirmed(profileId);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not confirm interest. Please try again.');
     } finally {
+      inFlight.current = false;
       setSending(false);
     }
   }
@@ -45,13 +45,13 @@ export function SendInterestButton({ profileId }: { profileId: string }) {
   return (
     <div>
       <button
-        onClick={handleSend}
+        type="button" onClick={handleSend}
         disabled={sending || !ready}
         className="inline-flex items-center gap-2 rounded-full bg-maroon px-7 py-3 text-sm font-semibold text-cream shadow-soft transition hover:bg-maroon-deep disabled:cursor-not-allowed disabled:opacity-60"
       >
         {sending ? 'Sending…' : 'Express interest'}
       </button>
-      {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-sm text-red-600">{error}</p>}
     </div>
   );
 }

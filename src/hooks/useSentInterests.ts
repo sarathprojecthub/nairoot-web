@@ -9,18 +9,17 @@ import { subscribeSentInterests } from '@/lib/introductions';
 // UI can avoid flashing "Send Interest" on an already-actioned profile.
 export function useSentInterests() {
   const uid = useUid();
-  const [sentTo, setSentTo] = useState<Set<string>>(new Set());
-  const [ready, setReady] = useState(false);
+  const [snapshot, setSnapshot] = useState<{ uid: string; sentTo: Set<string> } | null>(null);
 
   useEffect(() => {
     if (!uid) return;
-    setReady(false);
-    const unsub = subscribeSentInterests(uid, (recipientIds) => {
-      setSentTo(new Set(recipientIds));
-      setReady(true);
+    let active = true;
+    const unsubscribe = subscribeSentInterests(uid, recipientIds => {
+      if (active) setSnapshot({ uid, sentTo: new Set(recipientIds) });
     });
-    return unsub;
+    return () => { active = false; unsubscribe(); };
   }, [uid]);
 
-  return { sentTo, ready };
+  const current = snapshot?.uid === uid ? snapshot : null;
+  return { sentTo: current?.sentTo ?? new Set<string>(), ready: !!current };
 }

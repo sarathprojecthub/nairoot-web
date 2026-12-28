@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { use, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { use, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '@/components/AuthProvider';
 import { AdminShell } from '@/components/admin/AdminShell';
 import {
@@ -14,18 +14,14 @@ import {
   StatusPill,
 } from '@/components/admin/AdminPrimitives';
 import {
-  ACCESS_REASONS,
-  deleteProfileDoc,
+  applyMemberAdminAction,
   formatDate,
   formatTime,
   formatValue,
   getArray,
+  hasPermission,
   getString,
-  isMessageDeleted,
   loadMemberMirror,
-  messageSenderId,
-  messageText,
-  messageTimestamp,
   participantUidsFromConversation,
   resolveParticipants,
   setProfileModerationStatus,
@@ -78,14 +74,9 @@ function MemberOperationsConsole({ admin, uid }: { admin: AdminRecord; uid: stri
   const [mirror, setMirror] = useState<MemberMirrorData | null>(null);
   const [participants, setParticipants] = useState<Record<string, ParticipantInfo>>({});
   const [accountState, setAccountState] = useState<AdminAccountClientResult | { kind: 'loading' }>({ kind: 'loading' });
-  const [messageReason, setMessageReason] = useState('');
-  const [messagesUnlocked, setMessagesUnlocked] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-  const [deleteReason, setDeleteReason] = useState('');
-  const [deleteConfirmed, setDeleteConfirmed] = useState(false);
   const pageLoggedRef = useRef(false);
 
   async function refreshMirror() {
@@ -180,36 +171,16 @@ function MemberOperationsConsole({ admin, uid }: { admin: AdminRecord; uid: stri
     }
   }
 
-  async function confirmDeleteProfileDoc() {
-    if (!mirror?.member.profileDoc || !deleteReason.trim() || !deleteConfirmed) return;
-    setBusy('delete');
+  async function changeAccountAccess(action: 'suspend' | 'restore') {
+    const reason = window.prompt(action === 'suspend' ? 'Why are you suspending this account?' : 'Why are you restoring this account?')?.trim();
+    if (!reason) return;
+    setBusy(action);
     try {
-      await deleteProfileDoc(admin, mirror.member.profileDoc, deleteReason.trim());
-      setNotice('Profile document deleted. Auth user, user doc, photos, conversations, messages, introductions, and audit logs were not deleted.');
-      setDeleteOpen(false);
-      setDeleteReason('');
-      setDeleteConfirmed(false);
+      await applyMemberAdminAction(uid, action, reason);
+      setNotice(action === 'suspend' ? 'Account suspended.' : 'Account restored. The member must sign in again.');
       await refreshMirror();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Profile delete failed.');
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function unlockMessages() {
-    if (!mirror || !messageReason) return;
-    setBusy('messages');
-    try {
-      await writeAdminAuditLog(admin, {
-        action: 'VIEW_MEMBER_MIRROR_MESSAGES',
-        reason: messageReason,
-        targetUid: uid,
-        conversationIds: mirror.conversations.map((conversation) => conversation.id),
-      });
-      setMessagesUnlocked(true);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Audit log write failed. Messages were not shown.');
+      setNotice(err instanceof Error ? err.message : 'Could not update account access.');
     } finally {
       setBusy(null);
     }
@@ -257,31 +228,23 @@ function MemberOperationsConsole({ admin, uid }: { admin: AdminRecord; uid: stri
           </div>
         </div>
 
-        <DangerZoneSection member={mirror.member} openDeleteModal={() => setDeleteOpen(true)} busy={busy} />
+        {hasPermission(admin, 'manageAccountAccess') && (
+          <DataCard className="p-5">
+            <SectionHeading title="Account access" description="Suspension ends existing sessions. Restoration requires a fresh sign-in." />
+            <div className="mt-4 flex gap-2">
+              <button className="admin-secondary" disabled={busy !== null} onClick={() => changeAccountAccess('suspend')}>Suspend account</button>
+              <button className="admin-secondary" disabled={busy !== null} onClick={() => changeAccountAccess('restore')}>Restore account</button>
+            </div>
+          </DataCard>
+        )}
+        {hasPermission(admin, 'manageDeletionRequests') && <Link href="/admin/deletion-requests" className="admin-secondary">Deletion requests</Link>}
         <RawDataSection
           mirror={mirror}
           participants={participants}
-          messageReason={messageReason}
-          setMessageReason={setMessageReason}
-          messagesUnlocked={messagesUnlocked}
-          busy={busy === 'messages'}
-          unlockMessages={unlockMessages}
           accountState={accountState}
         />
       </div>
 
-      {deleteOpen && mirror.member.profileDoc && (
-        <DeleteProfileDocModal
-          uid={uid}
-          reason={deleteReason}
-          confirmed={deleteConfirmed}
-          busy={busy === 'delete'}
-          setReason={setDeleteReason}
-          setConfirmed={setDeleteConfirmed}
-          onCancel={() => setDeleteOpen(false)}
-          onDelete={confirmDeleteProfileDoc}
-        />
-      )}
     </>
   );
 }
@@ -568,7 +531,6 @@ function StatusSummarySection({
   accountState: AdminAccountClientResult | { kind: 'loading' };
 }) {
   const photos = collectPhotoUrls(mirror.member);
-  const totalMessages = Object.values(mirror.messagesByConversation).reduce((sum, docs) => sum + docs.length, 0);
 
   return (
     <DataCard className="p-5">
@@ -577,7 +539,6 @@ function StatusSummarySection({
         <QuickSummary label="Introductions" value={`${mirror.introductionsSent.length + mirror.introductionsReceived.length} total`} tone="neutral" />
         <QuickSummary label="Accepted matches" value={String(mirror.acceptedIntroductions.length)} tone={mirror.acceptedIntroductions.length > 0 ? 'good' : 'neutral'} />
         <QuickSummary label="Conversations" value={String(mirror.conversations.length)} tone={mirror.conversations.length > 0 ? 'good' : 'neutral'} />
-        <QuickSummary label="Messages loaded" value={String(totalMessages)} tone={totalMessages > 0 ? 'good' : 'neutral'} />
         <QuickSummary label="Photos" value={String(photos.length)} tone={photos.length > 0 ? 'good' : 'warn'} />
         <QuickSummary label="Account metadata" value={describeAccountSummary(accountState)} tone={accountState.kind === 'success' ? 'good' : accountState.kind === 'loading' ? 'neutral' : 'warn'} />
       </div>
@@ -676,56 +637,15 @@ function RelatedActivitySection({ mirror, uid }: { mirror: MemberMirrorData; uid
   );
 }
 
-function DangerZoneSection({
-  member,
-  openDeleteModal,
-  busy,
-}: {
-  member: AdminMember;
-  openDeleteModal: () => void;
-  busy: string | null;
-}) {
-  return (
-    <DataCard className="border-red-200 bg-red-50/60 p-5">
-      <SectionHeading title="Danger Zone" description="Delete profile document keeps the current semantics exactly: it removes only profiles/{uid} and does not delete the Auth account, users/{uid}, conversations, messages, introductions, or audit logs." />
-      {member.profileDoc ? (
-        <div className="mt-4 flex flex-wrap items-center gap-3">
-          <button disabled={busy === 'delete'} onClick={openDeleteModal} className="rounded-full border border-red-700 bg-red-700 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50">
-            Delete profile document
-          </button>
-          <p className="text-sm text-red-800/90">Use this only when you explicitly want to keep the Firebase Auth account and user document intact.</p>
-        </div>
-      ) : (
-        <p className="mt-4 text-sm text-red-800/90">There is no profile document to delete for this UID.</p>
-      )}
-    </DataCard>
-  );
-}
-
 function RawDataSection({
   mirror,
   participants,
-  messageReason,
-  setMessageReason,
-  messagesUnlocked,
-  busy,
-  unlockMessages,
   accountState,
 }: {
   mirror: MemberMirrorData;
   participants: Record<string, ParticipantInfo>;
-  messageReason: string;
-  setMessageReason: (value: string) => void;
-  messagesUnlocked: boolean;
-  busy: boolean;
-  unlockMessages: () => void;
   accountState: AdminAccountClientResult | { kind: 'loading' };
 }) {
-  const messages = useMemo(
-    () => Object.entries(mirror.messagesByConversation).flatMap(([conversationId, docs]) => docs.map((message) => ({ conversationId, message }))),
-    [mirror.messagesByConversation],
-  );
-
   return (
     <DataCard className="p-5">
       <SectionHeading title="Developer / Raw data" description="Collapsed technical detail for debugging. Structured account, profile, moderation, and photo views above remain the primary workflow." />
@@ -751,122 +671,9 @@ function RawDataSection({
           label="Related activity raw data"
         />
 
-        <details className="rounded-xl border border-line bg-ivory/70 p-4">
-          <summary className="cursor-pointer text-xs font-semibold uppercase tracking-[0.16em] text-muted">Protected message transcript</summary>
-          {!messagesUnlocked ? (
-            <div className="mt-4 rounded-2xl border border-gold/20 bg-white/70 p-4">
-              <p className="font-semibold text-charcoal">Reason for viewing this member&apos;s messages</p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {ACCESS_REASONS.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => setMessageReason(item)}
-                    className={`rounded-full px-4 py-2 text-sm font-semibold ${messageReason === item ? 'bg-maroon text-cream' : 'border border-line bg-cream text-muted hover:border-gold'}`}
-                  >
-                    {item}
-                  </button>
-                ))}
-              </div>
-              <div className="mt-4 flex flex-wrap items-center gap-3">
-                <button type="button" disabled={!messageReason || busy} onClick={unlockMessages} className="admin-primary">
-                  {busy ? 'Logging accessâ€¦' : 'Log access and reveal transcript'}
-                </button>
-                <p className="text-sm text-muted">This writes the existing audit log event before revealing transcript data already loaded on this page.</p>
-              </div>
-            </div>
-          ) : messages.length === 0 ? (
-            <p className="mt-4 text-sm text-muted">No messages were loaded for this member.</p>
-          ) : (
-            <div className="mt-4 space-y-3">
-              {messages.map(({ conversationId, message }) => {
-                const sender = messageSenderId(message.data);
-                const senderName = participants[sender]?.displayName ?? shortId(sender);
-                return (
-                  <div key={`${conversationId}:${message.id}`} className="rounded-2xl border border-line bg-white/80 p-4 text-sm">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <p className="font-semibold text-charcoal">{senderName}</p>
-                      <p className="text-muted">{formatDate(messageTimestamp(message.data))}</p>
-                    </div>
-                    <p className="mt-2 whitespace-pre-wrap text-ink/80">{messageText(message.data)}</p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <StatusPill>{shortId(conversationId)}</StatusPill>
-                      {isMessageDeleted(message.data) && <StatusPill tone="warn">Deleted / hidden</StatusPill>}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </details>
+        <Link href="/admin/reports" className="admin-secondary">Review protected evidence from an assigned case</Link>
       </div>
     </DataCard>
-  );
-}
-
-function DeleteProfileDocModal({
-  uid,
-  reason,
-  confirmed,
-  busy,
-  setReason,
-  setConfirmed,
-  onCancel,
-  onDelete,
-}: {
-  uid: string;
-  reason: string;
-  confirmed: boolean;
-  busy: boolean;
-  setReason: (value: string) => void;
-  setConfirmed: (value: boolean) => void;
-  onCancel: () => void;
-  onDelete: () => void;
-}) {
-  const canDelete = reason.trim().length > 0 && confirmed && !busy;
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-charcoal/45 px-4 py-6">
-      <div role="dialog" aria-modal="true" className="w-full max-w-xl rounded-3xl border border-red-200 bg-cream p-6 shadow-card">
-        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-red-700">Destructive profile action</p>
-        <h2 className="mt-2 font-serif text-2xl font-semibold text-charcoal">Delete profile document?</h2>
-        <div className="mt-5 space-y-4 text-sm leading-relaxed text-ink/80">
-          <p>This will delete only the public profile document:<br /><span className="font-mono text-charcoal">profiles/{uid}</span></p>
-          <div className="rounded-2xl border border-line bg-ivory p-4">
-            <p className="font-semibold text-charcoal">This will not delete:</p>
-            <ul className="mt-2 list-disc space-y-1 pl-5 text-muted">
-              <li>Firebase Auth user</li>
-              <li><span className="font-mono">users/{uid}</span></li>
-              <li>Storage photos</li>
-              <li>conversations or messages</li>
-              <li>introductions</li>
-              <li>audit logs</li>
-            </ul>
-          </div>
-          <p className="rounded-2xl border border-amber-200 bg-amber-50 p-4 font-medium text-amber-800">
-            Use this only for test profiles, broken profiles, or profiles that should be removed from discovery. For real users, hiding the profile is usually safer.
-          </p>
-        </div>
-        <label className="mt-5 block text-sm font-semibold text-charcoal" htmlFor="mirror-delete-reason">Reason for deletion</label>
-        <textarea
-          id="mirror-delete-reason"
-          value={reason}
-          onChange={(event) => setReason(event.target.value)}
-          disabled={busy}
-          rows={3}
-          className="mt-2 w-full resize-none rounded-2xl border border-line-strong bg-ivory px-4 py-3 text-sm outline-none transition focus:border-gold focus:ring-2 focus:ring-gold/20"
-        />
-        <label className="mt-4 flex items-start gap-3 rounded-2xl border border-line bg-ivory p-4 text-sm text-ink/80">
-          <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={busy} className="mt-1 h-4 w-4 rounded border-line-strong" />
-          <span>I understand this deletes only the profile document.</span>
-        </label>
-        <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-          <button type="button" onClick={onCancel} disabled={busy} className="admin-secondary">Cancel</button>
-          <button type="button" onClick={onDelete} disabled={!canDelete} className="rounded-full border border-red-700 bg-red-700 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50">
-            {busy ? 'Deleting...' : 'Delete profile document'}
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
 

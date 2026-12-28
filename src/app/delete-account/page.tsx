@@ -3,66 +3,73 @@ import { PolicyList, PolicySection, PublicPolicyPage } from '@/components/Public
 
 export const metadata: Metadata = {
   title: 'Delete Account | The Nair Root',
-  description: 'Request account and data deletion for The Nair Root.',
+  description: 'How to delete your The Nair Root account and data.',
 };
 
 export default function DeleteAccountPage() {
   return (
     <PublicPolicyPage
       eyebrow="Account Deletion"
-      title="Delete your account / Request data deletion"
-      subtitle="Deletion is currently handled as a support request so we can verify account ownership and process related data safely."
+      title="Delete your account and data"
+      subtitle="You can ask us to delete your The Nair Root account at any time. We check each request belongs to the account owner, then delete your data."
     >
-      <PolicySection title="How to Request Deletion">
-        <p>If you have a The Nair Root account, you can request deletion of your account and associated app data by emailing us from your registered email address.</p>
+      <PolicySection title="Option 1: In the Android app (fastest)">
+        <PolicyList
+          items={[
+            'Open The Nair Root and sign in.',
+            'Go to Profile → Account → Request account deletion.',
+            'Confirm the request. Your profile is hidden from Discover straight away, and the screen shows the status of your request.',
+          ]}
+        />
+        <p>Because the request comes from your signed-in account, we do not need extra proof that the account is yours.</p>
+      </PolicySection>
+
+      <PolicySection title="Option 2: By email">
+        <p>If you cannot use the app, email us from the email address registered on your account.</p>
         <a
           className="admin-primary mt-2"
           href="mailto:hello@thenairroot.com?subject=Account%20deletion%20request"
         >
           Email hello@thenairroot.com
         </a>
-      </PolicySection>
-
-      <PolicySection title="Include This Information">
         <PolicyList
           items={[
-            'Registered email address.',
-            'Profile name.',
-            'Optional UID if you know it.',
-            'The request: “Please delete my The Nair Root account”.',
+            'Include your registered email address and profile name.',
+            'Write: “Please delete my The Nair Root account”.',
           ]}
         />
         <p className="rounded-2xl border border-gold/30 bg-ivory p-4 text-sm font-semibold text-charcoal">
-          For security, we may ask you to verify ownership of the account before completing deletion.
+          For email requests we confirm ownership before deleting, usually by replying to your registered email address.
         </p>
       </PolicySection>
 
-      <PolicySection title="Data That May Be Deleted">
+      <PolicySection title="How long it takes">
+        <p>We normally complete deletion within 30 days of receiving your request. Your profile is hidden during review. Account access is suspended when deletion processing starts. Once deletion is complete you are signed out and cannot sign in to that account again.</p>
+      </PolicySection>
+
+      <PolicySection title="What is deleted">
         <PolicyList
           items={[
-            'Your public profile.',
-            'User account data associated with your app profile.',
-            'Profile photos where technically possible.',
-            'Premium waitlist entry, if present.',
-            'App activity associated with your account where feasible.',
+            'Your account and sign-in details: email address, password, and any linked Google sign-in.',
+            'Your private, unverified mobile contact number and any associated historical index entry.',
+            'Your profile, profile photos, partner preferences and onboarding details.',
+            'Interests and introductions, matches, notifications (including notifications other members received about you), blocks, profile views, premium waitlist entry, and support or verification requests.',
           ]}
         />
       </PolicySection>
 
-      <PolicySection title="Data That May Be Retained">
-        <PolicyList
-          items={[
-            'Admin audit logs.',
-            'Safety and moderation records.',
-            'Reports and abuse-prevention records.',
-            'Records needed for legal compliance, fraud prevention, abuse prevention, dispute resolution, or security.',
-          ]}
-        />
+      <PolicySection title="Conversations with other members">
+        <p>The text of every message you sent is erased, and your name and account identifiers are removed from the conversation. The conversation is closed. The other member keeps the messages they sent, shown as a conversation with a deleted account.</p>
       </PolicySection>
 
-      <PolicySection title="Messages and Conversations">
-        <p>Message and conversation records may be retained where needed for safety, moderation, support, dispute resolution, legal, or abuse-prevention reasons.</p>
-        <p>If message deletion or anonymisation becomes automated later, this page and the Privacy Policy will be updated. This page does not claim instant deletion or automated Firebase Auth deletion.</p>
+      <PolicySection title="What we keep">
+        <PolicyList
+          items={[
+            'Safety reports, moderation decisions and appeals involving your account, including content that was attached to a report.',
+            'Admin audit logs and a minimal record that your deletion was completed (no email, name or phone number).',
+            'Records we must keep for legal compliance, fraud or abuse prevention, or dispute resolution.',
+          ]}
+        />
       </PolicySection>
     </PublicPolicyPage>
   );

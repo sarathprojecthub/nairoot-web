@@ -41,7 +41,11 @@ export function AdminConsole() {
     } catch { /* ignore */ }
   }, []);
 
-  useEffect(() => { if (unlocked) void loadPeople(); }, [unlocked, loadPeople]);
+  useEffect(() => {
+    if (!unlocked) return;
+    const timer = window.setTimeout(() => { void loadPeople(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [unlocked, loadPeople]);
 
   if (checking) {
     return <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-400">Loading…</div>;
@@ -214,7 +218,10 @@ function ProfilesPanel({ onChange }: { onChange: () => void }) {
     finally { setLoading(false); }
   }, [search, flash]);
 
-  useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load().catch(() => flash('Could not load records.', true)); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [load, flash]);
 
   async function toggleVisible(d: DevDoc) {
     await devApi('setVisibility', { uid: d.id, isVisible: !b(d, 'isVisible') });
@@ -325,7 +332,7 @@ function ProfileEditor({ uid, onClose, onSaved }: { uid: string; onClose: () => 
   async function onUpload(file: File) {
     setUploading(true);
     try {
-      const url = await uploadUserPhoto(file, uid, photos.length);
+      const url = await uploadUserPhoto(file, uid);
       const next = [...photos, url];
       setPhotos(next);
       await devApi('setPhotos', { uid, photos: next });
@@ -390,7 +397,10 @@ function UsersPanel({ onChange }: { onChange: () => void }) {
     try { setList(await devApi<DevDoc[]>('listUsers', { search })); }
     catch (e) { flash(e instanceof Error ? e.message : 'load failed', true); }
   }, [search, flash]);
-  useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load().catch(() => flash('Could not load records.', true)); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [load, flash]);
 
   async function reset(uid: string) {
     await devApi('resetDiscover', { uid });
@@ -486,7 +496,10 @@ function ConversationsPanel({ people }: { people: Person[] }) {
   const load = useCallback(async () => {
     setConvs(await devApi<DevDoc[]>('listConversations', filterUid ? { uid: filterUid } : {}));
   }, [filterUid]);
-  useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load().catch(() => flash('Could not load records.', true)); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [load, flash]);
 
   async function makeConv() {
     const r = await devApi<{ id: string }>('createConversation', { participants: [create.a, create.b] });
@@ -542,7 +555,10 @@ function ConversationView({ conv, onSent }: { conv: DevDoc; onSent: () => void }
   const load = useCallback(async () => {
     setMessages(await devApi<DevDoc[]>('listMessages', { conversationId: conv.id }));
   }, [conv.id]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load().catch(() => flash('Could not load messages.', true)); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [load, flash]);
 
   async function send() {
     if (!text.trim() || !sender) return;

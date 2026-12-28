@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { ProfilePhoto } from '@/components/ProfilePhoto';
 import { uploadUserPhoto, isCloudinaryConfigured } from '@/lib/cloudinary';
 import { MAX_PHOTOS } from '@/lib/onboarding/options';
 
@@ -83,7 +84,7 @@ export function ProfilePhotoManager({
     try {
       const uploadIndex = itemsRef.current.findIndex((candidate) => candidate.id === id);
       if (uploadIndex < 0) return;
-      const uploadedUrl = await uploadUserPhoto(file, uid, uploadIndex);
+      const uploadedUrl = await uploadUserPhoto(file, uid);
       if (uploadTokenRef.current[id] !== token) return;
       const next = itemsRef.current.map((candidate) =>
         candidate.id === id ? { ...candidate, uploadedUrl, status: 'uploaded' as const } : candidate,
@@ -159,8 +160,7 @@ export function ProfilePhotoManager({
           const canRemove = !item.uploadedUrl || items.filter((candidate) => candidate.uploadedUrl).length > 1;
           return (
             <div key={item.id} className={`relative aspect-[4/5] overflow-hidden rounded-2xl border ${index === 0 ? 'border-gold ring-1 ring-gold' : 'border-line-strong'}`}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={item.localPreviewUrl} alt={index === 0 ? 'Primary profile photo' : `Profile photo ${index + 1}`} className="h-full w-full object-cover" />
+              <ProfilePhoto src={item.localPreviewUrl} name={index === 0 ? 'Primary profile photo' : `Profile photo ${index + 1}`} seed={String(index)} className="h-full w-full" eager />
               {slotHeader(index)}
               <button type="button" onClick={() => remove(item.id)} disabled={!canRemove} aria-label={canRemove ? `Remove photo ${index + 1}` : 'Add a replacement before removing your only photo'} className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-charcoal/70 text-cream disabled:opacity-35">x</button>
               <button type="button" onClick={() => chooseSlot(index)} disabled={!configured || item.status === 'uploading'} className="absolute inset-x-2 bottom-12 min-h-8 rounded-full bg-charcoal/70 px-2 text-[11px] font-semibold text-cream disabled:opacity-50">Replace</button>

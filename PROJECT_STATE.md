@@ -13,6 +13,22 @@ _Last updated: end of "Android Stability & SDK Completion" milestone._
 > Introductions + Chats badges) — **no push/FCM.** Some sections below predate this and still
 > describe the earlier phone-auth / paid-premium plan; treat this note as authoritative.
 
+> **10 December 2026 · Local Phase 1 changes.** Discover, member profile reads,
+> introductions, chat sends and image uploads use the authenticated Website API
+> in the remediation working trees. Sign-up stores private, non-exclusive phone
+> contact data. The release verdict is NO-GO. See
+> `matrimony-app/QC_REMEDIATION_REPORT.md` for test results and cutover requirements.
+
+> **11 December 2026 · Local Phase 2.** The shared API enforces rolling chat
+> limits and accepted-connection checks. Introduction confirmation, profile
+> completion and retry handling were updated. Production release remains
+> NO-GO pending staging and the remaining rollout requirements.
+
+> **11 December 2026 · Local Phase 3.** Chat opens with a 30-message live
+> window and loads earlier history on demand. Counterpart profile requests
+> are batched and photo delivery uses bounded variants. See
+> `matrimony-app/PERFORMANCE_AND_COST_REPORT.md` for measured results and costs.
+
 ---
 
 ## 1. Architecture overview

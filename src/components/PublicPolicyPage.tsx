@@ -24,7 +24,7 @@ export function PublicPolicyPage({
     <main className="min-h-screen bg-ivory text-ink">
       <header className="border-b border-line bg-cream/85 backdrop-blur">
         <div className="mx-auto flex max-w-5xl flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
-          <Link href="/discover" className="flex items-center gap-3">
+          <Link href="/" className="flex items-center gap-3">
             <BrandLogo className="h-10 w-10 shrink-0" />
             <span>
               <span className="block font-serif text-xl font-semibold text-charcoal">The Nair Root</span>

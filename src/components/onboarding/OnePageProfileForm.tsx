@@ -1,5 +1,9 @@
 'use client';
 
+import Link from 'next/link';
+import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
+import { normalizeIndianPhone } from '@/lib/phoneIndex';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { BrandLogo } from '@/components/ui/BrandLogo';
@@ -126,6 +130,14 @@ export function OnePageProfileForm() {
   const [open, setOpen] = useState<Record<ProfileSectionId, boolean>>({
     photos: true, about: true, background: false, location: false, work: false, family: false, bio: false,
   });
+  const [setup, setSetup] = useState<{ needsPhone: boolean; needsPolicy: boolean } | null>(null);
+  const [setupPhone, setSetupPhone] = useState('');
+  const [setupAgreed, setSetupAgreed] = useState(false);
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [setupError, setSetupError] = useState('');
+  const [loadError, setLoadError] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const submitting = useRef(false);
   const hydrated = useRef(false);
   const autosaveTimer = useRef<number | null>(null);
   const completion = useMemo(() => profileCompletion(data), [data]);
@@ -138,20 +150,30 @@ export function OnePageProfileForm() {
         const authUser = await ensureAuth();
         if (cancelled) return;
         const [existing, draft] = await Promise.all([
-          fetchUser(authUser.uid).catch(() => null),
+          fetchUser(authUser.uid),
           loadOnboardingDraft(authUser.uid).catch(() => null),
         ]);
         if (cancelled) return;
-        if (existing?.isOnboarded) { router.replace('/discover'); return; }
+        if (!existing) throw new Error('Missing account record.');
+        const needsPhone = !existing.phone && existing.createdAt >= 1796688000000;
+        const needsPolicy = !existing.policyAcceptedVersion;
+        if (needsPhone || needsPolicy) setSetup({ needsPhone, needsPolicy });
+        if (!needsPhone && !needsPolicy && existing.isOnboarded) {
+          const profile = await getDoc(doc(db, 'profiles', authUser.uid));
+          if (cancelled) return;
+          if (profile.exists()) { router.replace('/discover'); return; }
+        }
         setUid(authUser.uid);
         if (draft) setData(hydrateDraft(draft));
         hydrated.current = true;
+      } catch {
+        if (!cancelled) setLoadError(true);
       } finally {
         if (!cancelled) setBooting(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [router]);
+  }, [router, loadAttempt]);
 
   useEffect(() => {
     if (!uid || !hydrated.current) return;
@@ -245,6 +267,57 @@ export function OnePageProfileForm() {
     await logout();
     router.replace('/login');
   }
+
+  async function completeSetup() {
+    if (!uid || !setup || submitting.current || (setup.needsPolicy && !setupAgreed)) return;
+    submitting.current = true;
+    setSetupBusy(true);
+    setSetupError('');
+    try {
+      const fields: Record<string, unknown> = {};
+      if (setup.needsPhone) {
+        const normalized = normalizeIndianPhone(setupPhone);
+        Object.assign(fields, { phone: normalized.phone, phoneCountryCode: '+91', phoneVerified: false });
+      }
+      if (setup.needsPolicy) Object.assign(fields, { policyAcceptedVersion: 1, policyAcceptedAt: Date.now() });
+      await updateDoc(doc(db, 'users', uid), fields);
+      setSetup(null);
+    } catch (error) {
+      setSetupError(error instanceof Error && !('code' in error) ? error.message : 'Could not save account details. Please try again.');
+    } finally {
+      submitting.current = false;
+      setSetupBusy(false);
+    }
+  }
+
+  if (loadError) return (
+    <main className="mx-auto max-w-lg p-8">
+      <p role="alert">Could not open your profile setup.</p>
+      <button type="button" className="mt-3 text-maroon underline" onClick={() => {
+        setLoadError(false); setBooting(true); setLoadAttempt(value => value + 1);
+      }}>Try again</button>
+    </main>
+  );
+  if (setup) return (
+    <main className="mx-auto max-w-lg space-y-4 p-8">
+      <h1 className="font-serif text-2xl">Complete your account</h1>
+      {setup.needsPhone && <label className="block">Private contact number (unverified)
+        <input type="tel" className="mt-1 block w-full rounded-lg border border-line p-2"
+          value={setupPhone} onChange={event => setSetupPhone(event.target.value)} />
+      </label>}
+      {setup.needsPolicy && <label className="block">
+        <input type="checkbox" checked={setupAgreed} onChange={event => setSetupAgreed(event.target.checked)} />{' '}
+        I agree to the <Link className="underline" href="/terms">Terms of Use</Link> and{' '}
+        <Link className="underline" href="/community-guidelines">Community Guidelines</Link> and acknowledge the{' '}
+        <Link className="underline" href="/privacy">Privacy Policy</Link>.
+      </label>}
+      {setupError && <p role="alert" className="text-red-700">{setupError}</p>}
+      <button type="button" disabled={setupBusy || (setup.needsPolicy && !setupAgreed)}
+        onClick={completeSetup} className="rounded-full bg-maroon px-5 py-2 text-cream disabled:opacity-50">
+        {setupBusy ? 'Saving…' : 'Continue'}
+      </button>
+    </main>
+  );
 
   if (booting || !uid) return <div className="flex min-h-screen items-center justify-center bg-ivory"><span className="h-7 w-7 animate-spin rounded-full border-2 border-line-strong border-t-maroon" /></div>;
 

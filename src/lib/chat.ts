@@ -1,18 +1,21 @@
+import { MESSAGE_PAGE_SIZE, type MessageCursor } from './messagePagination';
 // Chat data layer — a verbatim mirror of the Android conversationService
 // (which already uses the JS modular SDK). Same collections, same document
 // shapes, same writes. No new chat model.
-import { db } from './firebase';
+import { db, auth } from './firebase';
+import { memberRequest } from './memberApi';
 import {
   collection,
   doc,
   getDoc,
+  getDocsFromServer,
+  documentId,
+  limit,
+  startAfter,
   query,
   where,
   orderBy,
   onSnapshot,
-  updateDoc,
-  writeBatch,
-  increment,
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { Conversation, Message } from './types';
@@ -37,16 +40,31 @@ export function subscribeConversations(
   );
 }
 
+function messagesQuery(convId: string) {
+  return query(collection(db, CONVERSATIONS, convId, MESSAGES),
+    orderBy('createdAt', 'desc'), orderBy(documentId(), 'desc'));
+}
+
 export function subscribeMessages(
   convId: string,
   onUpdate: (messages: Message[]) => void,
   onError?: (err: Error) => void,
 ): Unsubscribe {
-  return onSnapshot(
-    query(collection(db, CONVERSATIONS, convId, MESSAGES), orderBy('createdAt', 'asc')),
-    (snap) => onUpdate(snap.docs.map((d) => ({ ...(d.data() as object), id: d.id } as Message))),
-    (err) => onError?.(err),
+  return onSnapshot(query(messagesQuery(convId), limit(MESSAGE_PAGE_SIZE)),
+    { includeMetadataChanges: true },
+    snap => {
+      if (!snap.metadata.fromCache) {
+        onUpdate(snap.docs.map(d => ({ ...d.data(), id: d.id }) as Message).reverse());
+      }
+    },
+    err => onError?.(err),
   );
+}
+
+export async function fetchOlderMessages(convId: string, before: MessageCursor): Promise<Message[]> {
+  const snap = await getDocsFromServer(query(messagesQuery(convId),
+    startAfter(before.createdAt, before.id), limit(MESSAGE_PAGE_SIZE)));
+  return snap.docs.map(d => ({ ...d.data(), id: d.id }) as Message).reverse();
 }
 
 export async function fetchConversation(convId: string): Promise<Conversation | null> {
@@ -55,38 +73,22 @@ export async function fetchConversation(convId: string): Promise<Conversation | 
   return { ...(snap.data() as object), id: snap.id } as Conversation;
 }
 
-// Exact mirror of Android sendMessage: batch { set message, update conversation }.
+export function newMessageId(): string {
+  return doc(collection(db, CONVERSATIONS)).id;
+}
+
 export async function sendMessage(
   convId: string,
   senderId: string,
   text: string,
-  participants: string[],
+  _participants: string[],
+  messageId = newMessageId(),
 ): Promise<string> {
-  const now = Date.now();
-  const otherUid = participants.find((p) => p !== senderId)!;
-
-  const batch = writeBatch(db);
-
-  const msgRef = doc(collection(db, CONVERSATIONS, convId, MESSAGES));
-  batch.set(msgRef, {
-    id: msgRef.id,
-    senderId,
-    text,
-    createdAt: now,
-    readBy: [senderId],
-    deleted: false,
-  });
-
-  batch.update(doc(db, CONVERSATIONS, convId), {
-    lastMessage: { text, senderId, sentAt: now },
-    updatedAt: now,
-    [`unreadCounts.${otherUid}`]: increment(1),
-  });
-
-  await batch.commit();
-  return msgRef.id;
+  if (auth.currentUser?.uid !== senderId) throw new Error('Sign in to continue.');
+  const { id } = await memberRequest<{ id: string }>('message', JSON.stringify({ convId, text, messageId }));
+  return id;
 }
 
-export async function markConversationRead(convId: string, uid: string): Promise<void> {
-  await updateDoc(doc(db, CONVERSATIONS, convId), { [`unreadCounts.${uid}`]: 0 });
+export async function markConversationRead(convId: string, messageId: string): Promise<void> {
+  await memberRequest('read', JSON.stringify({ convId, messageId }));
 }

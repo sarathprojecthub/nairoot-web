@@ -53,7 +53,7 @@ export default function ChatsPage() {
             return (
               <li key={conversation.id}>
                 <Link href={`/chats/${conversation.id}`} className="flex items-center gap-3 px-4 py-3.5 transition hover:bg-ivory-deep/50">
-                  <ProfilePhoto src={other?.photo ?? ''} name={name} seed={otherUid} rounded="rounded-full" className="h-12 w-12 shrink-0 border border-line" />
+                  <ProfilePhoto variant="avatar" src={other?.photo ?? ''} name={name} seed={otherUid} rounded="rounded-full" className="h-12 w-12 shrink-0 border border-line" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
                       <p className="truncate font-semibold text-charcoal">{name}</p>

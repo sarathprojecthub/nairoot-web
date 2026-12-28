@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { fetchProfile } from '@/lib/profiles';
 import type { Profile } from '@/lib/types';
@@ -10,6 +10,9 @@ import { ProfileRelationshipCTA } from '@/components/ProfileRelationshipCTA';
 import { PageSpinner } from '@/components/ui/Loading';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
+import { ReportMemberButton } from '@/components/ReportMemberButton';
+import { BlockMemberButton } from '@/components/BlockMemberButton';
+import { useUid } from '@/hooks/useUid';
 
 function Detail({ label, value }: { label: string; value?: string }) {
   if (!value) return null;
@@ -31,6 +34,8 @@ function SubHead({ children }: { children: string }) {
 }
 
 export default function ProfileDetailPage() {
+  const router = useRouter();
+  const uid = useUid();
   const params = useParams<{ id: string }>();
   const id = params?.id;
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -75,12 +80,12 @@ export default function ProfileDetailPage() {
           {/* Photo column */}
           <div className="md:sticky md:top-24 md:self-start">
             <Card className="overflow-hidden p-0">
-              <ProfilePhoto src={profile.photo} name={profile.name} seed={profile.id} className="aspect-[4/5] w-full" />
+              <ProfilePhoto variant="detail" eager src={profile.photo} name={profile.name} seed={profile.id} className="aspect-[4/5] w-full" />
             </Card>
             {profile.photos.length > 1 && (
               <div className="mt-3 grid grid-cols-4 gap-2">
                 {profile.photos.slice(1, 5).map((src, i) => (
-                  <ProfilePhoto key={i} src={src} name={profile.name} seed={`${profile.id}-${i}`} rounded="rounded-xl" className="aspect-square w-full border border-line" />
+                  <ProfilePhoto variant="avatar" key={i} src={src} name={profile.name} seed={`${profile.id}-${i}`} rounded="rounded-xl" className="aspect-square w-full border border-line" />
                 ))}
               </div>
             )}
@@ -160,6 +165,9 @@ export default function ProfileDetailPage() {
             <div className="mt-8 border-t border-line pt-6">
               <ProfileRelationshipCTA profileId={profile.id} />
               <p className="mt-2.5 text-xs text-muted">Introductions are private and mutual — only shared if they accept.</p>
+              {uid && uid !== profile.id && (
+                <div className="mt-4 flex gap-4"><BlockMemberButton memberId={profile.id} onBlocked={() => router.replace('/discover')} /><ReportMemberButton memberId={profile.id} /></div>
+              )}
             </div>
           </div>
         </div>

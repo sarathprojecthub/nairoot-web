@@ -10,10 +10,7 @@ import { doc, getDoc, runTransaction, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { omitUndefined } from './onboarding/firestore';
 import type { LookingForPreference } from './onboarding/options';
-import {
-  claimPhoneNumberInTransaction,
-  normalizeIndianPhone,
-} from './phoneIndex';
+import { normalizeIndianPhone } from './phoneIndex';
 
 const USERS = 'users';
 const MAX_PROFILE_PHOTOS = 4;
@@ -80,11 +77,9 @@ export async function createUserDoc(
 
     if (phone) {
       const normalized = normalizeIndianPhone(phone);
-      await claimPhoneNumberInTransaction(tx, uid, normalized, 'web_signup');
       payload.phone = normalized.phone;
-      payload.phoneKey = normalized.phoneKey;
-      payload.phoneVerified = extra?.phoneVerified ?? false;
-      payload.phoneCountryCode = extra?.phoneCountryCode ?? normalized.countryCode;
+      payload.phoneVerified = false;
+      payload.phoneCountryCode = normalized.countryCode;
     }
 
     tx.set(ref, omitUndefined(payload));

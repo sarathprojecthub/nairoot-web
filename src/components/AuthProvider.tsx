@@ -2,7 +2,9 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth } from '@/lib/firebase';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { logout } from '@/lib/auth';
+import { auth, db } from '@/lib/firebase';
 import { isAuthMutationPending, subscribeAuthMutation } from '@/lib/authMutation';
 
 // Single source of truth for the signed-in Firebase user. Production auth is
@@ -24,14 +26,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
+    let stopAccountWatch: (() => void) | undefined;
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      stopAccountWatch?.();
+      stopAccountWatch = undefined;
       setState((current) => ({ ...current, user, loading: false }));
+      if (!user) return;
+      stopAccountWatch = onSnapshot(doc(db, 'users', user.uid), () => {}, error => {
+        if (error.code !== 'permission-denied' || auth.currentUser?.uid !== user.uid) return;
+        setState(current => current.user?.uid === user.uid ? { ...current, user: null } : current);
+        void logout().catch(() => {});
+      });
     });
     const unsubscribeMutation = subscribeAuthMutation((authMutationPending) => {
       setState((current) => ({ ...current, authMutationPending }));
     });
 
     return () => {
+      stopAccountWatch?.();
       unsubscribeAuth();
       unsubscribeMutation();
     };

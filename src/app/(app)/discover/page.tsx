@@ -79,27 +79,32 @@ export default function DiscoverPage() {
   }
 
   // Shortlist — localStorage only (per uid). No backend writes / rule changes.
-  const [shortlist, setShortlist] = useState<Set<string>>(new Set());
+  const [savedShortlist, setSavedShortlist] = useState<{ key: string; entries: Set<string> } | null>(null);
   const storageKey = uid ? `nairoot_shortlist_${uid}` : null;
+  const shortlist = useMemo(() => savedShortlist?.key === storageKey
+    ? savedShortlist.entries : new Set<string>(), [savedShortlist, storageKey]);
   useEffect(() => {
-    if (!storageKey) { setShortlist(new Set()); return; }
-    try {
-      const raw = localStorage.getItem(storageKey);
-      setShortlist(new Set(raw ? (JSON.parse(raw) as string[]) : []));
-    } catch {
-      setShortlist(new Set());
-    }
+    if (!storageKey) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      let entries = new Set<string>();
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) entries = new Set(JSON.parse(raw) as string[]);
+      } catch { /* local storage unavailable */ }
+      setSavedShortlist({ key: storageKey, entries });
+    });
+    return () => { active = false; };
   }, [storageKey]);
 
   function toggleShortlist(id: string) {
-    setShortlist((prev) => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      if (storageKey) {
-        try { localStorage.setItem(storageKey, JSON.stringify([...next])); } catch { /* ignore */ }
-      }
-      return next;
-    });
+    if (!storageKey) return;
+    const next = new Set(shortlist);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    try { localStorage.setItem(storageKey, JSON.stringify([...next])); } catch { /* local storage unavailable */ }
+    setSavedShortlist({ key: storageKey, entries: next });
   }
 
   // Dismiss — session-only (React state, not persisted).
@@ -261,7 +266,7 @@ export default function DiscoverPage() {
             </div>
           )}
 
-          {!loading && hasMore && visible.length > 0 && (
+          {!loading && hasMore && (
             <div className="mt-10 flex justify-center">
               <button
                 onClick={loadMore}
@@ -699,14 +704,13 @@ function FilterLabel({ children }: { children: ReactNode }) {
 // Age input that lets you type freely (incl. blank/partial) and only
 // parses + clamps on blur / Enter — no "typing fight" with the value.
 function NumberField({ value, min, max, onChange, ariaLabel }: { value: number; min: number; max: number; onChange: (v: number) => void; ariaLabel: string }) {
-  const [raw, setRaw] = useState(String(value));
-  useEffect(() => { setRaw(String(value)); }, [value]);
+  const [raw, setRaw] = useState<string | null>(null);
 
   function commit() {
-    const n = parseInt(raw, 10);
-    if (Number.isNaN(n)) { setRaw(String(value)); return; } // revert blanks/garbage
+    const n = parseInt(raw ?? String(value), 10);
+    setRaw(null);
+    if (Number.isNaN(n)) return;
     const clamped = Math.min(Math.max(n, min), max);
-    setRaw(String(clamped));
     if (clamped !== value) onChange(clamped);
   }
 
@@ -715,9 +719,9 @@ function NumberField({ value, min, max, onChange, ariaLabel }: { value: number; 
       type="number"
       inputMode="numeric"
       aria-label={ariaLabel}
-      value={raw}
-      min={18}
-      max={99}
+      value={raw ?? String(value)}
+      min={min}
+      max={max}
       onChange={(e) => setRaw(e.target.value)}
       onBlur={commit}
       onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}

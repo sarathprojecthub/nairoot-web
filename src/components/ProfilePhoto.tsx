@@ -1,6 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { memberRequest } from '@/lib/memberApi';
+import { deliveryPhoto, type PhotoVariant } from '@/lib/photoDelivery';
 
 // Plain <img> (not next/image) so any Cloudinary/Storage URL works without
 // remotePatterns config. Falls back to a warm, premium initial-on-gradient
@@ -19,23 +21,46 @@ function gradientFor(seed: string): string {
   return GRADIENTS[h % GRADIENTS.length];
 }
 
-export function ProfilePhoto({
-  src,
-  name,
-  seed,
-  className = '',
-  rounded = 'rounded-none',
-}: {
+interface PhotoProps {
   src: string;
   name: string;
   seed: string;
   className?: string;
   rounded?: string;
-}) {
+  variant?: PhotoVariant;
+  eager?: boolean;
+}
+
+export function ProfilePhoto(props: PhotoProps) {
+  return <Photo key={`${props.src}/${props.variant}`} {...props} />;
+}
+
+function Photo({
+  src,
+  name,
+  seed,
+  className = '',
+  rounded = 'rounded-none',
+  variant = 'card',
+  eager = false,
+}: PhotoProps) {
   const [failed, setFailed] = useState(false);
+  const [fallback, setFallback] = useState(false);
+  const optimized = deliveryPhoto(src, variant);
   const initial = (name?.trim()?.[0] ?? '·').toUpperCase();
 
-  if (!src || failed) {
+  const needsGrant = src.includes('/image/authenticated/');
+  const [grant, setGrant] = useState('');
+  useEffect(() => {
+    if (!needsGrant) return;
+    let active = true;
+    void memberRequest<{ url: string }>('owner-photo', JSON.stringify({ photo: src }))
+      .then(result => { if (active) setGrant(result.url); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [src, needsGrant]);
+
+  if (!src || failed || (needsGrant && !grant)) {
     return (
       <div
         className={`flex items-center justify-center bg-gradient-to-br ${gradientFor(seed)} ${rounded} ${className}`}
@@ -49,9 +74,12 @@ export function ProfilePhoto({
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={src}
+      src={grant || (fallback ? src : optimized)}
+      referrerPolicy="no-referrer"
+      loading={eager ? 'eager' : 'lazy'}
+      decoding="async"
       alt={name}
-      onError={() => setFailed(true)}
+      onError={() => !needsGrant && !fallback && optimized !== src ? setFallback(true) : setFailed(true)}
       className={`object-cover ${rounded} ${className}`}
     />
   );

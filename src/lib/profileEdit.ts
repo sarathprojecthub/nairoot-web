@@ -7,7 +7,7 @@
 // isConcierge, moderationStatus) so it stays within the unchanged Security Rules.
 // -----------------------------------------------------------------------------
 
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { deleteField, doc, getDoc, updateDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { omitUndefined } from './onboarding/firestore';
 import { updateUserProfile } from './user';
@@ -39,10 +39,12 @@ export function normalizeProfilePhotosForWrite(photos: string[], { requirePhoto 
   return normalized;
 }
 export interface LoadedProfile extends EditableProfile {
+  dob: string;
   age: number;
   gender: string;
   religion: string;
   isVisible: boolean;
+  discoverHold?: 'email_verification';
 }
 
 export async function fetchEditableProfile(uid: string): Promise<LoadedProfile | null> {
@@ -52,6 +54,7 @@ export async function fetchEditableProfile(uid: string): Promise<LoadedProfile |
   const str = (k: string) => (typeof p[k] === 'string' ? (p[k] as string) : '');
   return {
     name: str('name'),
+    dob: str('dob'),
     height: str('height'),
     city: str('city'),
     state: str('state'),
@@ -67,6 +70,7 @@ export async function fetchEditableProfile(uid: string): Promise<LoadedProfile |
     gender: str('gender'),
     religion: str('religion') || 'Hindu',
     isVisible: p.isVisible !== false,
+    discoverHold: p.discoverHold === 'email_verification' ? 'email_verification' : undefined,
   };
 }
 
@@ -106,5 +110,6 @@ export async function saveProfileEdits(uid: string, edits: EditableProfile): Pro
 }
 
 export async function setProfileVisibility(uid: string, isVisible: boolean): Promise<void> {
-  await updateDoc(doc(db, PROFILES, uid), { isVisible, updatedAt: Date.now() });
+  // An explicit choice by the member replaces any pending verification hold.
+  await updateDoc(doc(db, PROFILES, uid), { isVisible, discoverHold: deleteField(), updatedAt: Date.now() });
 }

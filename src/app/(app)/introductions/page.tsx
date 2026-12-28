@@ -279,7 +279,7 @@ function IntroCard({ row }: { row: Row }) {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
         {/* Identity (click-through to profile) */}
         <Link href={`/discover/${otherId}`} className="flex min-w-0 flex-1 items-center gap-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-gold/40">
-          <ProfilePhoto src={profile?.photo ?? ''} name={name} seed={otherId} rounded="rounded-2xl" className="h-16 w-16 shrink-0 border border-line" />
+          <ProfilePhoto variant="avatar" src={profile?.photo ?? ''} name={name} seed={otherId} rounded="rounded-2xl" className="h-16 w-16 shrink-0 border border-line" />
           <div className="min-w-0">
             <p className="truncate font-serif text-base font-semibold text-charcoal">
               {name}{age ? <span className="font-sans text-sm font-normal text-muted">, {age}</span> : null}

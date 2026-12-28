@@ -3,13 +3,11 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { signUpWithEmail, signInWithEmail } from '@/lib/auth';
+import { signUpWithEmail, signInWithEmail, requestPasswordReset } from '@/lib/auth';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { TERMS_URL, PRIVACY_URL, COMMUNITY_GUIDELINES_URL } from '@/lib/policyLinks';
 import {
-  DUPLICATE_PHONE_ERROR_CODE,
-  DUPLICATE_PHONE_MESSAGE,
   INVALID_PHONE_ERROR_CODE,
   INVALID_PHONE_MESSAGE,
   normalizeIndianPhone,
@@ -27,6 +25,8 @@ export default function LoginPage() {
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetNotice, setResetNotice] = useState('');
   const [emailTouched, setEmailTouched] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [showPw, setShowPw] = useState(false); // UI-only: toggles password visibility
@@ -86,8 +86,30 @@ export default function LoginPage() {
     }
   }
 
+  async function resetPassword() {
+    if (resetBusy || busy) return;
+    setError(null);
+    setResetNotice('');
+    if (!emailValid) {
+      setError('Enter your registered email, then choose Forgot password.');
+      return;
+    }
+    setResetBusy(true);
+    try {
+      await requestPasswordReset(email);
+      setResetNotice('If an account exists for this email, a password reset link is on its way. Check your inbox and spam folder.');
+    } catch (error) {
+      setError((error as { code?: string })?.code === 'auth/too-many-requests'
+        ? 'Too many requests. Please wait and try again.'
+        : 'Could not request a password reset. Check your connection and try again.');
+    } finally {
+      setResetBusy(false);
+    }
+  }
+
   function switchMode(next: Mode) {
     setMode(next);
+    setResetNotice('');
     setConfirm('');
     setPhone('');
     setError(null);
@@ -333,9 +355,13 @@ export default function LoginPage() {
                     <p className="mt-1.5 text-xs text-muted">Password must be at least 6 characters.</p>
                   )}
                   {mode === 'signin' && (
-                    <p className="mt-2 text-right text-xs text-muted/70">
-                      Forgot password support is coming soon.
-                    </p>
+                    <div className="mt-2 text-right">
+                      <button type="button" disabled={resetBusy || busy} onClick={resetPassword}
+                        className="text-xs font-medium text-maroon underline disabled:opacity-50">
+                        {resetBusy ? 'Requesting…' : 'Forgot password?'}
+                      </button>
+                      {resetNotice && <p role="status" className="mt-2 text-xs text-ink">{resetNotice}</p>}
+                    </div>
                   )}
                 </div>
 
@@ -670,8 +696,6 @@ function looksLikePhone(s: string): boolean {
 function messageFor(e: unknown, mode: Mode): string {
   const code = (e as { code?: string })?.code ?? '';
   switch (code) {
-    case DUPLICATE_PHONE_ERROR_CODE:
-      return DUPLICATE_PHONE_MESSAGE;
     case INVALID_PHONE_ERROR_CODE:
       return INVALID_PHONE_MESSAGE;
     case 'auth/email-already-in-use':

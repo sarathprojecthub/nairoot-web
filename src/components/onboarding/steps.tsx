@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   FieldLabel, FieldError, Chip, ChipGroup, TextField, TextArea, OptionCard,
 } from './fields';
@@ -71,22 +71,25 @@ function DobField({ data, update }: StepProps) {
   const [age, setAge] = useState<number | null>(data.age > 0 ? data.age : null);
   const [error, setError] = useState('');
 
-  useEffect(() => {
+  function validateDob(dayValue: string, monthValue: string, yearValue: string) {
     setError('');
-    if (day.length >= 1 && month.length >= 1 && year.length === 4) {
-      const d = parseInt(day, 10), m = parseInt(month, 10), y = parseInt(year, 10);
-      if (!isValidCalendarDate(d, m, y)) { setError('Enter a valid date'); setAge(null); update({ dob: '', age: 0 }); return; }
-      const a = computeAge(y, m, d);
-      if (a < MIN_AGE) { setError(`Must be at least ${MIN_AGE}`); setAge(null); update({ dob: '', age: 0 }); return; }
-      if (a > MAX_AGE) { setError('Enter a valid birth year'); setAge(null); update({ dob: '', age: 0 }); return; }
-      setAge(a);
-      update({ dob: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`, age: a });
-    } else {
-      setAge(null);
-      if (data.dob) update({ dob: '', age: 0 });
+    if (dayValue && monthValue && yearValue.length === 4) {
+      const d = Number(dayValue), m = Number(monthValue), y = Number(yearValue);
+      if (!isValidCalendarDate(d, m, y)) setError('Enter a valid date');
+      else {
+        const calculated = computeAge(y, m, d);
+        if (calculated < MIN_AGE) setError(`Must be at least ${MIN_AGE}`);
+        else if (calculated > MAX_AGE) setError('Enter a valid birth year');
+        else {
+          setAge(calculated);
+          update({ dob: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`, age: calculated });
+          return;
+        }
+      }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [day, month, year]);
+    setAge(null);
+    update({ dob: '', age: 0 });
+  }
 
   const box = 'rounded-lg border border-line-strong bg-cream px-3 py-3 text-center text-sm text-ink outline-none focus:border-gold focus:ring-2 focus:ring-gold/20';
   return (
@@ -94,13 +97,13 @@ function DobField({ data, update }: StepProps) {
       <FieldLabel required>Date of birth</FieldLabel>
       <div className="flex flex-wrap items-center gap-2">
         <input value={day} inputMode="numeric" placeholder="DD" maxLength={2} aria-label="Day"
-          onChange={(e) => setDay(e.target.value.replace(/\D/g, '').slice(0, 2))} className={`w-14 ${box}`} />
+          onChange={(e) => { const value = e.target.value.replace(/\D/g, '').slice(0, 2); setDay(value); validateDob(value, month, year); }} className={`w-14 ${box}`} />
         <span className="text-stone-300">/</span>
         <input value={month} inputMode="numeric" placeholder="MM" maxLength={2} aria-label="Month"
-          onChange={(e) => setMonth(e.target.value.replace(/\D/g, '').slice(0, 2))} className={`w-14 ${box}`} />
+          onChange={(e) => { const value = e.target.value.replace(/\D/g, '').slice(0, 2); setMonth(value); validateDob(day, value, year); }} className={`w-14 ${box}`} />
         <span className="text-stone-300">/</span>
         <input value={year} inputMode="numeric" placeholder="YYYY" maxLength={4} aria-label="Year"
-          onChange={(e) => setYear(e.target.value.replace(/\D/g, '').slice(0, 4))} className={`w-20 ${box}`} />
+          onChange={(e) => { const value = e.target.value.replace(/\D/g, '').slice(0, 4); setYear(value); validateDob(day, month, value); }} className={`w-20 ${box}`} />
         {age !== null && <span className="ml-1 rounded-full bg-gold/10 px-3 py-1 text-xs font-semibold text-maroon">{age} yrs</span>}
       </div>
       {error && <FieldError>{error}</FieldError>}
@@ -336,7 +339,7 @@ export function PhotosStep({ data, update, uid }: StepProps & { uid: string }) {
     const previewUrl = URL.createObjectURL(file);
     setSlots((prev) => { const next = [...prev]; next[index] = { previewUrl, status: 'uploading' }; return next; });
     try {
-      const url = await uploadUserPhoto(file, uid, index);
+      const url = await uploadUserPhoto(file, uid);
       setSlots((prev) => { const next = [...prev]; next[index] = { previewUrl, status: 'done', url }; syncPhotos(next); return next; });
     } catch {
       setSlots((prev) => { const next = [...prev]; next[index] = { previewUrl, status: 'error' }; return next; });

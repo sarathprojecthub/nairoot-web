@@ -51,16 +51,19 @@ export default function MarriageInsightPage() {
 
   // Restore draft from sessionStorage so a page refresh doesn't lose the result.
   useEffect(() => {
-    try {
-      const raw = sessionStorage.getItem(SESSION_KEY);
-      if (!raw) return;
-      const saved = JSON.parse(raw) as { data?: FormFields; insight?: Insight };
-      if (saved.data) setForm(saved.data);
-      if (saved.insight) {
-        setInsight(saved.insight);
-        setStep('result');
-      }
-    } catch {}
+    const restore = window.setTimeout(() => {
+      try {
+        const raw = sessionStorage.getItem(SESSION_KEY);
+        if (!raw) return;
+        const saved = JSON.parse(raw) as { data?: FormFields; insight?: Insight };
+        if (saved.data) setForm(saved.data);
+        if (saved.insight) {
+          setInsight(saved.insight);
+          setStep('result');
+        }
+      } catch {}
+    }, 0);
+    return () => window.clearTimeout(restore);
   }, []);
 
   function validate(): boolean {
