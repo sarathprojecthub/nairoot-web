@@ -26,7 +26,7 @@ type Body = { action?: string; payload?: Record<string, unknown> };
 // environment (set in local .env.local; intentionally absent on production hosts).
 // In production the route responds 404, as if it does not exist.
 function devAdminEnabled(): boolean {
-  return process.env.DEV_ADMIN_ENABLED === 'true';
+  return process.env.NODE_ENV === 'development' && process.env.DEV_ADMIN_ENABLED === 'true';
 }
 
 export async function POST(req: Request) {

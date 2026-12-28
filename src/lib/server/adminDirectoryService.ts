@@ -2,6 +2,8 @@ export type AdminPermissionName =
   | 'viewDashboard'
   | 'viewUsers'
   | 'viewAccountPII'
+  | 'manageDeletionRequests'
+  | 'manageAccountAccess'
   | 'viewProfiles'
   | 'manageProfiles'
   | 'viewConversations'

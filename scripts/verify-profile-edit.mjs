@@ -17,7 +17,7 @@ const app = initializeApp(cfg);
 const db = getFirestore(app);
 const uid = (await signInAnonymously(getAuth(app))).user.uid;
 let pass = 0, fail = 0;
-const ok = (l, c) => { c ? pass++ : fail++; console.log(`  ${c ? '✓' : '✗'} ${l}`); };
+const ok = (l, c) => { if (c) pass++; else fail++; console.log(`  ${c ? '✓' : '✗'} ${l}`); };
 
 const now = Date.now();
 await setDoc(doc(db, 'users', uid), { uid, phone: '+910000000000', isOnboarded: true, createdAt: now, lastActive: now });

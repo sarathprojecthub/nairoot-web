@@ -1,0 +1,427 @@
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
+import sharp from 'sharp';
+import {
+  acceptIntroduction, authorizeRestrictedPhoto, createIntroduction, discoverMembers, declineIntroduction, markChatRead, MemberError, profileAge, readProfile, readProfiles,
+  completeAdultProfile, reportMember, requestAccountDeletion, sendMessage, updateContactPhone,
+} from '../src/lib/server/memberSafety';
+import { uploadPhoto } from '../src/lib/server/memberPhoto';
+
+if (!/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '')) {
+  throw new Error('These tests require a loopback Firestore emulator.');
+}
+const app = initializeApp({ projectId: 'demo-nairoot-safety' });
+const db = getFirestore(app);
+after(() => deleteApp(app));
+
+async function member(uid: string, gender = 'female', profile: object = {}, user: object = {}) {
+  await Promise.all([
+    db.doc(`users/${uid}`).set({ gender, phone: '+919123456789', policyAcceptedVersion: 1, ...user }),
+    db.doc(`profiles/${uid}`).set({
+      uid, gender, name: uid, isVisible: true, dob: '1996-01-01', createdAt: 1, ...profile,
+    }),
+  ]);
+}
+
+function rejectsWith(status: number) {
+  return (error: unknown) => error instanceof MemberError && error.status === status;
+}
+
+const authTime = Math.floor(Date.now() / 1000);
+const cdn = 'https://res.cloudinary.com/dxee0x4hf/image/upload/v1';
+const primary = `${cdn}/primary.jpg`;
+const secondary = 'https://res.cloudinary.com/dxee0x4hf/image/authenticated/v1/bandhan/users/locked/photos/secondary.jpg';
+process.env.MEMBER_PHOTO_GRANT_KEY = 'ab'.repeat(32);
+process.env.MEMBER_PHOTO_DELIVERY_ORIGIN = 'https://photos.example.test';
+
+test('Discover and detail enforce both directions of blocks, moderation, suspension and safe field projection', async () => {
+  await Promise.all([
+    member('viewer', 'male'), member('viewer-blocked'), member('blocked-viewer'),
+    member('moderated', 'female', { moderationStatus: 'hidden' }),
+    member('suspended', 'female', {}, { accountStatus: 'suspended' }),
+    member('available', 'female', { dob: '1998-01-01', photos: [primary, 'https://tracking.invalid/image.gif'] }),
+    member('locked', 'female', { photoVisibility: 'on_introduction', photos: [primary, secondary] }),
+  ]);
+  await Promise.all([
+    db.doc('blocks/viewer_viewer-blocked').set({ blockerUid: 'viewer', blockedUid: 'viewer-blocked' }),
+    db.doc('blocks/blocked-viewer_viewer').set({ blockerUid: 'blocked-viewer', blockedUid: 'viewer' }),
+  ]);
+  const first = await discoverMembers(db, 'viewer', null, 3, authTime);
+  assert.ok(first.cursor);
+  const second = await discoverMembers(db, 'viewer', first.cursor, 3, authTime);
+  const profiles = [...first.profiles, ...second.profiles];
+  assert.deepEqual(profiles.map(profile => profile.uid).sort(), ['available', 'locked']);
+  const { profile } = await readProfile(db, 'viewer', 'available', authTime);
+  assert.equal('dob' in profile, false);
+  assert.deepEqual(profile.photos, [primary]);
+  assert.deepEqual((await readProfile(db, 'viewer', 'locked', authTime)).profile.photos, [primary]);
+  await db.doc('introductions/accepted-photo').set({ senderId: 'viewer', recipientId: 'locked', status: 'accepted' });
+  const unlocked = (await readProfile(db, 'viewer', 'locked', authTime)).profile.photos;
+  assert.equal(unlocked[0], primary);
+  assert.match(unlocked[1], /^https:\/\/photos[.]example[.]test\/api\/member-photo\//);
+  for (const uid of ['viewer-blocked', 'blocked-viewer', 'moderated', 'suspended']) {
+    await assert.rejects(readProfile(db, 'viewer', uid, authTime), rejectsWith(404));
+    await assert.rejects(createIntroduction(db, 'viewer', uid, undefined), rejectsWith(404));
+  }
+  await assert.rejects(discoverMembers(db, 'suspended', null, 20, authTime), rejectsWith(403));
+  await assert.rejects(discoverMembers(db, 'unknown', null, 20, authTime), rejectsWith(403));
+});
+
+test('introductions are idempotent, serialize both directions and cap concurrent requests at five', async () => {
+  const recipients = Array.from({ length: 7 }, (_, index) => `receiver${index}`);
+  await Promise.all([member('sender', 'male'), ...recipients.map(uid => member(uid)), member('opposite')]);
+  const paired = await Promise.allSettled([
+    createIntroduction(db, 'sender', 'opposite', 'note'),
+    createIntroduction(db, 'opposite', 'sender', undefined),
+  ]);
+  assert.equal(paired.filter(result => result.status === 'fulfilled').length, 1);
+  const pairedDocs = await db.collection('introductions').where('recipientId', 'in', ['sender', 'opposite']).get();
+  assert.equal(pairedDocs.size, 1);
+  const pairedIntro = pairedDocs.docs[0].data();
+  assert.deepEqual(
+    await createIntroduction(db, pairedIntro.senderId, pairedIntro.recipientId, undefined),
+    { id: pairedDocs.docs[0].id },
+  );
+
+  const results = await Promise.allSettled(recipients.map(uid => createIntroduction(db, 'sender', uid, undefined)));
+  const used = pairedIntro.senderId === 'sender' ? 1 : 0;
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 5 - used);
+  for (const result of results) {
+    if (result.status === 'rejected') assert.ok(rejectsWith(429)(result.reason), String(result.reason));
+  }
+  const quota = db.doc('users/sender/memberQuotas/introductions');
+  assert.equal((await quota.get()).get('count'), 5);
+  await quota.update({ startedAt: Date.now() - 86_400_001 });
+  const fresh = await createIntroduction(db, 'sender', 'receiver-extra', undefined).catch(error => error);
+  assert.ok(rejectsWith(404)(fresh));
+  await member('receiver-extra');
+  await createIntroduction(db, 'sender', 'receiver-extra', undefined);
+  assert.equal((await quota.get()).get('count'), 1);
+});
+
+test('acceptance is recipient-only and atomic, honors expiry, and deduplicates concurrent accept', async () => {
+  await Promise.all([member('introfrom'), member('introto'), member('introoutsider')]);
+  const pending = await createIntroduction(db, 'introfrom', 'introto', 'hello');
+  await assert.rejects(acceptIntroduction(db, 'introoutsider', pending.id), rejectsWith(404));
+  await db.doc(`introductions/${pending.id}`).update({ expiresAt: Date.now() - 1 });
+  await assert.rejects(acceptIntroduction(db, 'introto', pending.id), rejectsWith(409));
+  const next = await createIntroduction(db, 'introfrom', 'introto', undefined);
+  assert.notEqual(next.id, pending.id);
+  await db.doc('blocks/introto_introfrom').set({ blockerUid: 'introto', blockedUid: 'introfrom' });
+  await assert.rejects(acceptIntroduction(db, 'introto', next.id), rejectsWith(404));
+  await db.doc('blocks/introto_introfrom').delete();
+
+  const [first, retry] = await Promise.all([
+    acceptIntroduction(db, 'introto', next.id), acceptIntroduction(db, 'introto', next.id),
+  ]);
+  assert.deepEqual(first, retry);
+  const conv = db.doc(`conversations/${first.id}`);
+  assert.equal((await conv.get()).get('unreadCounts.introfrom'), 1);
+  assert.equal((await conv.collection('messages').get()).size, 1);
+  assert.equal((await db.doc(`matches/${first.id}`).get()).get('conversationId'), first.id);
+});
+
+test('chat enforces rolling daily, unanswered and cross-conversation limits without charging retries', async () => {
+  await Promise.all([member('chatone'), member('chattwo'), member('chatvisitor'), member('chatthird')]);
+  const ref = db.doc('conversations/chat');
+  const init = async (conversation: string, peer: string) => {
+    const intro = await createIntroduction(db, 'chatone', peer, undefined);
+    await db.doc(`introductions/${intro.id}`).update({ status: 'accepted', conversationId: conversation });
+    await db.doc(`conversations/${conversation}`).set({
+      introductionId: intro.id, participants: ['chatone', peer], status: 'active', unreadCounts: { chatone: 0, [peer]: 0 },
+    });
+  };
+  await init('chat', 'chattwo');
+  await init('chat-other', 'chatthird');
+  const messageId = () => ref.collection('messages').doc().id;
+  await assert.rejects(sendMessage(db, 'chatvisitor', 'chat', messageId(), 'No'), rejectsWith(404));
+  const id = messageId();
+  const [original, retry] = await Promise.all([
+    sendMessage(db, 'chatone', 'chat', id, 'Hello'), sendMessage(db, 'chatone', 'chat', id, 'Hello'),
+  ]);
+  assert.deepEqual(original, retry);
+  await assert.rejects(sendMessage(db, 'chatone', 'chat', id, 'different'), rejectsWith(409));
+  for (let i = 0; i < 4; i++) await sendMessage(db, 'chatone', 'chat', messageId(), 'Hi');
+  await assert.rejects(sendMessage(db, 'chatone', 'chat', messageId(), 'Sixth'), /Wait for a reply/);
+  assert.deepEqual(await sendMessage(db, 'chatone', 'chat', id, 'Hello'), original);
+  const reply = await sendMessage(db, 'chattwo', 'chat', messageId(), 'Reply');
+  assert.deepEqual(await markChatRead(db, 'chattwo', 'chat', id), { read: false });
+  assert.equal((await ref.get()).get('unreadCounts.chattwo'), 5);
+  assert.deepEqual(await markChatRead(db, 'chattwo', 'chat', reply.id), { read: true });
+  for (let i = 0; i < 4; i++) await sendMessage(db, 'chatone', 'chat-other', messageId(), 'Hello');
+  const finalMinute = await Promise.allSettled([
+    sendMessage(db, 'chatone', 'chat', messageId(), 'Ten'),
+    sendMessage(db, 'chatone', 'chat-other', messageId(), 'Eleven'),
+  ]);
+  assert.equal(finalMinute.filter(result => result.status === 'fulfilled').length, 1);
+  const minuteFailure = finalMinute.find(result => result.status === 'rejected');
+  assert.ok(minuteFailure && /Wait a minute/.test(String(minuteFailure.reason)));
+  const quota = db.doc('users/chatone/memberQuotas/chatDay_chat');
+  const minute = db.doc('users/chatone/memberQuotas/chatMinute');
+  await minute.set({ timestamps: Array(10).fill(Date.now() - 60_001) });
+  await quota.set({ timestamps: Array(199).fill(Date.now() - 1000) });
+  await sendMessage(db, 'chatone', 'chat', messageId(), 'Two hundred');
+  await assert.rejects(sendMessage(db, 'chatone', 'chat', messageId(), 'Over daily'), /daily message limit/);
+  await quota.set({ timestamps: [...Array(199).fill(Date.now() - 1000), Date.now() - 86_400_001] });
+  await sendMessage(db, 'chatone', 'chat', messageId(), 'Oldest has expired');
+  await db.doc('blocks/chattwo_chatone').set({ blockerUid: 'chattwo', blockedUid: 'chatone' });
+  await assert.rejects(sendMessage(db, 'chattwo', 'chat', messageId(), 'Blocked'), rejectsWith(404));
+  await assert.rejects(sendMessage(db, 'chatone', 'chat', messageId(), 'Blocked'), rejectsWith(404));
+  await db.doc('blocks/chattwo_chatone').delete();
+  await ref.update({ status: 'archived' });
+  await assert.rejects(sendMessage(db, 'chatone', 'chat', messageId(), 'Archived'), rejectsWith(409));
+  await ref.update({ status: 'active' });
+  await db.doc('deletionRequests/chattwo').set({ status: 'processing' });
+  await assert.rejects(sendMessage(db, 'chatone', 'chat', messageId(), 'Deletion processing'), rejectsWith(404));
+  await db.doc('deletionRequests/chattwo').delete();
+  await db.doc('users/chatone').update({ suspended: true });
+  await assert.rejects(sendMessage(db, 'chatone', 'chat', messageId(), 'Suspended'), rejectsWith(403));
+});
+
+test('uploads validate bytes, authenticate ownership upstream and enforce attempt limits with a mocked CDN', async () => {
+  await member('photographer');
+  process.env.CLOUDINARY_CLOUD_NAME = 'mock-closure-cloud';
+  process.env.MEMBER_PHOTO_GRANT_KEY = 'ab'.repeat(32);
+  process.env.MEMBER_PHOTO_DELIVERY_ORIGIN = 'https://photos.example.test';
+  process.env.CLOUDINARY_API_KEY = 'mock-key';
+  process.env.CLOUDINARY_API_SECRET = 'mock-secret';
+  let uploads = 0;
+  const upload: typeof fetch = async (url, init) => {
+    assert.equal(url, 'https://api.cloudinary.com/v1_1/mock-closure-cloud/image/upload');
+    uploads++;
+    assert.ok(init?.body instanceof FormData);
+    const publicId = init.body.get('public_id');
+    assert.match(String(publicId), /^bandhan\/users\/photographer\/photos\/[a-f0-9-]+$/);
+    assert.equal(init.body.get('overwrite'), 'false');
+    assert.equal(init.body.get('type'), 'authenticated');
+    assert.match(String(init.body.get('signature')), /^[a-f0-9]{64}$/);
+    return Response.json({ public_id: publicId, format: 'jpg', version: 1, type: 'authenticated' });
+  };
+  const valid = await sharp({ create: { width: 12, height: 12, channels: 3, background: '#456789' } }).jpeg().toBuffer();
+  const request = (body: Buffer, type = 'image/jpeg') => new Request('http://localhost/photo', {
+    method: 'POST', headers: { 'Content-Type': type }, body: new Uint8Array(body),
+  });
+  await assert.rejects(uploadPhoto(db, 'photographer', request(Buffer.alloc(3 * 1024 * 1024 + 1)), upload), rejectsWith(413));
+  await assert.rejects(uploadPhoto(db, 'photographer', request(valid, 'image/svg+xml'), upload), rejectsWith(415));
+  await assert.rejects(uploadPhoto(db, 'photographer', request(Buffer.from('invalid jpeg')), upload), rejectsWith(415));
+  await assert.rejects(uploadPhoto(db, 'nonmember', request(valid), upload), rejectsWith(403));
+  const results = await Promise.all(Array.from({ length: 7 }, () => uploadPhoto(db, 'photographer', request(valid), upload)));
+  assert.equal(new Set(results.map(result => result.secure_url)).size, 7);
+  await assert.rejects(uploadPhoto(db, 'photographer', request(valid), upload), rejectsWith(429));
+  assert.equal(uploads, 7);
+});
+
+test('definitive provider rejections release the pending upload, transient failures keep it, success clears it', async () => {
+  const uid = 'rejected-photographer';
+  await member(uid);
+  process.env.CLOUDINARY_CLOUD_NAME = 'mock-closure-cloud';
+  process.env.CLOUDINARY_API_KEY = 'mock-key';
+  process.env.CLOUDINARY_API_SECRET = 'mock-secret';
+  const valid = await sharp({ create: { width: 12, height: 12, channels: 3, background: '#456789' } }).jpeg().toBuffer();
+  const request = () => new Request('http://localhost/photo', {
+    method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: new Uint8Array(valid),
+  });
+  const pending = async () => (await db.collection(`photoUploadOperations/${uid}/pending`).get()).size;
+  const respond = (status: number): typeof fetch => async () => new Response(JSON.stringify({ error: 'x' }), { status });
+  const ok: typeof fetch = async (_url, init) => {
+    const publicId = (init!.body as FormData).get('public_id');
+    return Response.json({ public_id: publicId, format: 'jpg', version: 3, type: 'authenticated' });
+  };
+
+  for (const status of [400, 403, 404]) {
+    await assert.rejects(uploadPhoto(db, uid, request(), respond(status)), rejectsWith(502));
+    assert.equal(await pending(), 0, `HTTP ${status} must release the pending guard`);
+  }
+  // Nothing was stored, so the rejected attempts must not leave an owner receipt either.
+  assert.equal((await db.collection(`users/${uid}/photoReceipts`).get()).size, 0);
+
+  await assert.rejects(uploadPhoto(db, uid, request(), respond(500)), rejectsWith(502));
+  assert.equal(await pending(), 1, 'a 5xx may have stored the file, so it stays pending');
+  await assert.rejects(uploadPhoto(db, uid, request(), respond(408)), rejectsWith(502));
+  assert.equal(await pending(), 2, '408 stays pending');
+  await assert.rejects(uploadPhoto(db, uid, request(), (async () => { throw new TypeError('fetch failed'); }) as typeof fetch), TypeError);
+  assert.equal(await pending(), 3, 'a network failure stays pending');
+
+  // Success writes the receipt and clears only its own pending record, leaving the unresolved ones for reconciliation.
+  const stored = await uploadPhoto(db, uid, request(), ok);
+  assert.match(stored.secure_url, /image\/authenticated\/v3\//);
+  assert.equal(await pending(), 3);
+  assert.equal((await db.collection(`users/${uid}/photoReceipts`).get()).size, 1);
+});
+
+test('decline is idempotent, respects expiry and cannot race acceptance into two outcomes', async () => {
+  await Promise.all([member('response-from'), member('response-to')]);
+  const { id } = await createIntroduction(db, 'response-from', 'response-to', undefined);
+  await assert.rejects(declineIntroduction(db, 'response-from', id), rejectsWith(404));
+  const response = await Promise.allSettled([
+    declineIntroduction(db, 'response-to', id), acceptIntroduction(db, 'response-to', id),
+  ]);
+  assert.equal(response.filter(outcome => outcome.status === 'fulfilled').length, 1);
+  const state = (await db.doc(`introductions/${id}`).get()).data()!;
+  assert.ok(['accepted', 'declined'].includes(state.status));
+  assert.equal((await db.doc(`notifications/accepted_${id}`).get()).exists, state.status === 'accepted');
+  assert.equal((await db.doc(`notifications/introduction_${id}`).get()).get('recipientUid'), 'response-to');
+  if (state.status === 'declined') assert.deepEqual(await declineIntroduction(db, 'response-to', id), { id });
+});
+
+test('private contact changes and retryable deletion requests preserve identity and hide the profile', async () => {
+  await Promise.all([member('delete-owner'), member('contact-peer')]);
+  const phone = '+919555555555';
+  await assert.rejects(updateContactPhone(db, 'delete-owner', 'invalid'), rejectsWith(400));
+  assert.deepEqual(await updateContactPhone(db, 'delete-owner', phone), { phone });
+  assert.deepEqual(await updateContactPhone(db, 'contact-peer', phone), { phone });
+  assert.equal((await db.doc('users/delete-owner').get()).get('phoneVerified'), false);
+  assert.equal((await db.doc('phoneIndex/919555555555').get()).exists, false);
+  const first = await requestAccountDeletion(db, 'delete-owner', 'owner@example.test', 'please');
+  const retry = await requestAccountDeletion(db, 'delete-owner', 'owner@example.test', 'changed');
+  assert.deepEqual(first, retry);
+  assert.equal((await db.doc('profiles/delete-owner').get()).get('isVisible'), false);
+  assert.equal((await db.doc('deletionRequests/delete-owner').get()).get('requestNote'), 'please');
+});
+
+test('profile ages change at UTC calendar boundaries and invalid legacy dates fall back', () => {
+  assert.equal(profileAge('2000-02-29', 20, new Date('2026-02-28T23:59:59Z')), 25);
+  assert.equal(profileAge('2000-02-29', 20, new Date('2026-03-01T00:00:00Z')), 26);
+  assert.equal(profileAge('2000-02-30', 21), 21);
+});
+
+test('batched profile reads isolate viewer and recheck both block directions and moderation', async () => {
+  await Promise.all([
+    member('batch-a', 'male'), member('batch-b', 'male'),
+    member('batch-target', 'female', { dob: '1998-01-01' }),
+  ]);
+  await db.doc('blocks/batch-target_batch-a').set({ blockerUid: 'batch-target', blockedUid: 'batch-a' });
+  assert.deepEqual((await readProfiles(db, 'batch-a', ['batch-target'], authTime)).profiles, []);
+  const visible = await readProfiles(db, 'batch-b', ['batch-target', 'batch-target', 'batch-b'], authTime);
+  assert.deepEqual(visible.profiles.map(profile => profile.uid), ['batch-target']);
+  assert.ok(!('dob' in visible.profiles[0]));
+  await db.doc('profiles/batch-target').update({ moderationStatus: 'hidden' });
+  assert.deepEqual((await readProfiles(db, 'batch-b', ['batch-target'], authTime)).profiles, []);
+  await db.doc('profiles/batch-target').update({ moderationStatus: 'visible' });
+  await db.doc('users/batch-target').update({ suspended: true });
+  assert.deepEqual((await readProfiles(db, 'batch-b', ['batch-target'], authTime)).profiles, []);
+  await assert.rejects(readProfiles(db, 'batch-b', Array(25).fill('batch-target'), authTime), rejectsWith(400));
+});
+
+
+test('protected gallery grants recheck relationship, visibility and blocks', async () => {
+  const photo = 'https://res.cloudinary.com/dxee0x4hf/image/authenticated/v1/bandhan/users/grant-owner/photos/gallery.jpg';
+  const viewer = 'grant-viewer';
+  const owner = 'grant-owner';
+  await Promise.all([member(viewer), member(owner, 'female', { photos: [primary, photo], photoVisibility: 'on_introduction' })]);
+  const grant = { viewer, owner, photo, slot: 1 };
+  await assert.rejects(authorizeRestrictedPhoto(db, grant), rejectsWith(404));
+  await db.doc('introductions/grant-accepted').set({ senderId: viewer, recipientId: owner, status: 'accepted' });
+  await authorizeRestrictedPhoto(db, grant);
+  await db.doc(`blocks/${owner}_${viewer}`).set({ blockerUid: owner, blockedUid: viewer });
+  await assert.rejects(authorizeRestrictedPhoto(db, grant), rejectsWith(404));
+});
+
+
+test('batched Discover filters blocks, pending deletion and locks across multiple IN-query chunks', async () => {
+  const ids = Array.from({ length: 24 }, (_, index) => `page${String(index).padStart(2, '0')}`);
+  await Promise.all([member('page-viewer', 'male'), ...ids.map((id, index) => member(id, 'female', { createdAt: 1000 + index }))]);
+  await Promise.all([
+    db.doc(`blocks/page-viewer_${ids[0]}`).set({ blockerUid: 'page-viewer', blockedUid: ids[0] }),
+    db.doc(`blocks/${ids[23]}_page-viewer`).set({ blockerUid: ids[23], blockedUid: 'page-viewer' }),
+    db.doc(`deletionRequests/${ids[5]}`).set({ status: 'requested' }),
+    db.doc(`deletionRequests/${ids[6]}`).set({ status: 'processing' }),
+    db.doc(`deletionRequests/${ids[7]}`).set({ status: 'rejected' }),
+  ]);
+  const page = await discoverMembers(db, 'page-viewer', null, 24, authTime);
+  assert.deepEqual(page.profiles.map(profile => profile.uid).sort(), ids.filter((_, index) => ![0, 5, 6, 23].includes(index)).sort());
+  const batch = await readProfiles(db, 'page-viewer', ids, authTime);
+  // The batch read has always hidden only locked deletions (processing/completed); Discover also hides pending ones.
+  assert.deepEqual(batch.profiles.map(profile => profile.uid).sort(), ids.filter((_, index) => ![0, 6, 23].includes(index)).sort());
+});
+
+test('Discover and detail reads enforce session revocation and the deletion lock on the viewer', async () => {
+  await Promise.all([member('session-viewer', 'male'), member('session-peer')]);
+  await discoverMembers(db, 'session-viewer', null, 20, authTime);
+  await db.doc('users/session-viewer').update({ minAuthTime: authTime + 60 });
+  await assert.rejects(discoverMembers(db, 'session-viewer', null, 20, authTime), rejectsWith(403));
+  await assert.rejects(readProfile(db, 'session-viewer', 'session-peer', authTime), rejectsWith(403));
+  await assert.rejects(readProfiles(db, 'session-viewer', ['session-peer'], authTime), rejectsWith(403));
+  await discoverMembers(db, 'session-viewer', null, 20, authTime + 60);
+  await db.doc('accountDeletionLocks/session-viewer').set({ createdAt: 1 });
+  await assert.rejects(discoverMembers(db, 'session-viewer', null, 20, authTime + 60), rejectsWith(403));
+});
+
+test('photo authorization shares concurrent viewer reads but never remembers a result', async () => {
+  const viewer = 'flight-viewer';
+  const owner = 'flight-owner';
+  const photo = 'https://res.cloudinary.com/dxee0x4hf/image/authenticated/v1/bandhan/users/flight-owner/photos/card.jpg';
+  await Promise.all([member(viewer, 'male'), member(owner, 'female', { photos: [photo] })]);
+  const grant = { viewer, owner, photo, slot: 0, issuedAt: authTime * 1000 };
+  await Promise.all(Array.from({ length: 12 }, () => authorizeRestrictedPhoto(db, grant)));
+  // Each revocation below takes effect on the very next request.
+  await db.doc(`blocks/${viewer}_${owner}`).set({ blockerUid: viewer, blockedUid: owner });
+  await assert.rejects(authorizeRestrictedPhoto(db, grant), rejectsWith(404));
+  await db.doc(`blocks/${viewer}_${owner}`).delete();
+  await authorizeRestrictedPhoto(db, grant);
+  await db.doc(`users/${viewer}`).update({ minAuthTime: authTime + 60 });
+  await assert.rejects(authorizeRestrictedPhoto(db, grant), rejectsWith(403));
+  await db.doc(`users/${viewer}`).update({ minAuthTime: 0 });
+  await db.doc(`deletionRequests/${owner}`).set({ status: 'processing' });
+  await assert.rejects(authorizeRestrictedPhoto(db, grant), rejectsWith(404));
+  await db.doc(`deletionRequests/${owner}`).delete();
+  await db.doc(`profiles/${owner}`).update({ photos: [primary] });
+  await assert.rejects(authorizeRestrictedPhoto(db, grant), rejectsWith(404));
+});
+
+
+test('adult profile recovery can fill a missing date without changing a registered date', async () => {
+  await member('recover-adult', 'male', { dob: '' });
+  await assert.rejects(discoverMembers(db, 'recover-adult', null, 20, authTime), rejectsWith(403));
+  await assert.rejects(completeAdultProfile(db, 'recover-adult', '2018-02-01'), rejectsWith(400));
+  await completeAdultProfile(db, 'recover-adult', '1996-02-29');
+  assert.equal((await db.doc('profiles/recover-adult').get()).get('dob'), '1996-02-29');
+  await assert.rejects(completeAdultProfile(db, 'recover-adult', '1997-02-02'), rejectsWith(409));
+  await discoverMembers(db, 'recover-adult', null, 20, authTime);
+});
+
+test('website report action validates both accounts and deduplicates concurrent retries', async () => {
+  await Promise.all([member('safety-reporter'), member('safety-target')]);
+  await assert.rejects(reportMember(db, 'safety-reporter', 'safety-reporter', 'Self'), rejectsWith(400));
+  await assert.rejects(reportMember(db, 'safety-reporter', 'missing-report-target', 'No target'), rejectsWith(404));
+  const outcomes = await Promise.all([
+    reportMember(db, 'safety-reporter', 'safety-target', 'A safety concern'),
+    reportMember(db, 'safety-reporter', 'safety-target', 'A safety concern'),
+  ]);
+  assert.equal(outcomes[0].id, outcomes[1].id);
+  assert.equal((await db.doc(`reports/${outcomes[0].id}`).get()).get('status'), 'pending');
+});
+
+test('an upload settling after the deletion lock never writes an owner photo receipt', async () => {
+  const uid = 'delayed-photo-test';
+  await member(uid);
+  process.env.CLOUDINARY_CLOUD_NAME = 'mock-closure-cloud';
+  process.env.CLOUDINARY_API_KEY = 'mock-key';
+  process.env.CLOUDINARY_API_SECRET = 'mock-secret';
+  const jpeg = await sharp({ create: { width: 12, height: 12, channels: 3, background: '#456789' } }).jpeg().toBuffer();
+  const request = () => new Request('http://localhost/photo', {
+    method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: new Uint8Array(jpeg),
+  });
+  let entered!: () => void;
+  const dispatched = new Promise<void>(done => { entered = done; });
+  let release!: () => void;
+  const settle = new Promise<void>(done => { release = done; });
+  const provider: typeof fetch = async (_url, init) => {
+    const form = init?.body as FormData;
+    entered();
+    await settle;
+    return Response.json({ public_id: form.get('public_id'), format: 'jpg', type: 'authenticated', version: 1 });
+  };
+  const operation = assert.rejects(uploadPhoto(db, uid, request(), provider), rejectsWith(403));
+  await Promise.race([operation.then(() => { throw new Error('Upload failed before provider dispatch'); }), dispatched]);
+  await db.doc(`accountDeletionLocks/${uid}`).create({ test: true });
+  const pending = db.collection(`photoUploadOperations/${uid}/pending`);
+  assert.equal((await pending.get()).size, 1);
+  await assert.rejects(uploadPhoto(db, uid, request(), provider), rejectsWith(403));
+  release();
+  await operation;
+  assert.equal((await pending.get()).size, 0);
+  assert.equal((await db.collection(`users/${uid}/photoReceipts`).get()).size, 0);
+});

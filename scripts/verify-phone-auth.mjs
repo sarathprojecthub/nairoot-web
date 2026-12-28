@@ -16,7 +16,7 @@ const PROJECT = 'demo-nairoot';
 const IDTK = `http://${AUTH_HOST}/identitytoolkit.googleapis.com/v1`;
 
 let pass = 0, fail = 0;
-const ok = (l, c) => { c ? pass++ : fail++; console.log(`  ${c ? '✓' : '✗ FAIL'} ${l}`); };
+const ok = (l, c) => { if (c) pass++; else fail++; console.log(`  ${c ? '✓' : '✗ FAIL'} ${l}`); };
 
 // Full phone sign-in over the emulator REST (the same Identity Toolkit calls the
 // SDK's signInWithPhoneNumber → confirm() wrap): request a code, read it back

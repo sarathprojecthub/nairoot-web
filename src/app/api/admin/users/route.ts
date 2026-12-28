@@ -1,3 +1,4 @@
+import { verifyOperatorToken } from '@/lib/server/adminAuthorization';
 import { NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminFirestore, FirebaseAdminConfigError } from '@/lib/server/firebaseAdmin';
@@ -73,7 +74,7 @@ function buildDeps(): ResolveAdminDirectoryDeps {
 
   return {
     verifyIdToken: async (token) => {
-      const decoded = await auth.verifyIdToken(token);
+      const decoded = await verifyOperatorToken(token);
       return {
         uid: decoded.uid,
         email: typeof decoded.email === 'string' ? decoded.email : null,
