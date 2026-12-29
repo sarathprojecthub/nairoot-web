@@ -58,7 +58,13 @@ d5_rollback() {  # PREV=<previous revision name> from: gcloud run revisions list
   run $G run services update-traffic "$SERVICE" --project="$HOST" --region="$REGION" --to-revisions="$PREV=100"
 }
 
-e1_emergency_close() {  # stop serving the public immediately; keeps the service and image for inspection
+e1_emergency_close() {  # FAST stop (measured 2026-12-29: public requests fail within ~4 s). Keeps the service, image and secrets.
+  run $G run services update "$SERVICE" --project="$HOST" --region="$REGION" --ingress=internal
+}
+e1b_reopen() {  # undo e1 (measured: serving again within ~20 s)
+  run $G run services update "$SERVICE" --project="$HOST" --region="$REGION" --ingress=all
+}
+e1c_remove_public_invoker() {  # SLOW backup: removing allUsers took about 12 minutes to take effect when measured. Do not rely on it alone.
   run $G run services remove-iam-policy-binding "$SERVICE" --project="$HOST" --region="$REGION" --member=allUsers --role=roles/run.invoker
 }
 e2_emergency_delete() {  # removes the service entirely
