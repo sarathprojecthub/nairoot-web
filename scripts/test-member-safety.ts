@@ -5,7 +5,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import sharp from 'sharp';
 import {
   acceptIntroduction, authorizeRestrictedPhoto, createIntroduction, discoverMembers, declineIntroduction, markChatRead, MemberError, profileAge, readProfile, readProfiles,
-  completeAdultProfile, reportMember, requestAccountDeletion, sendMessage, updateContactPhone,
+  completeAdultProfile, reportMember, requestAccountDeletion, requireMemberSession, reservePhotoUpload, sendMessage, updateContactPhone,
 } from '../src/lib/server/memberSafety';
 import { uploadPhoto } from '../src/lib/server/memberPhoto';
 
@@ -279,6 +279,29 @@ test('private contact changes and retryable deletion requests preserve identity 
   assert.deepEqual(first, retry);
   assert.equal((await db.doc('profiles/delete-owner').get()).get('isVisible'), false);
   assert.equal((await db.doc('deletionRequests/delete-owner').get()).get('requestNote'), 'please');
+});
+
+test('a pending deletion request ends member access for sessions issued before it, except the idempotent status call', async () => {
+  await Promise.all([member('pend-owner', 'male'), member('pend-peer', 'female')]);
+  const sessionBefore = authTime; // a token minted before the request exists
+  await requireMemberSession(db, 'pend-owner', sessionBefore);
+  await requestAccountDeletion(db, 'pend-owner', 'pend@example.test', '');
+  const denied = rejectsWith(403);
+  for (const status of ['requested', 'verifying']) {
+    await db.doc('deletionRequests/pend-owner').update({ status });
+    await assert.rejects(requireMemberSession(db, 'pend-owner', sessionBefore), denied);
+    await assert.rejects(discoverMembers(db, 'pend-owner', undefined, 20, sessionBefore), denied);
+    await assert.rejects(readProfiles(db, 'pend-owner', ['pend-peer'], sessionBefore), denied);
+    await assert.rejects(reservePhotoUpload(db, 'pend-owner'), denied);
+    await requireMemberSession(db, 'pend-owner', sessionBefore, true); // delete-account status check stays reachable
+    assert.deepEqual(await requestAccountDeletion(db, 'pend-owner', 'pend@example.test', 'again'), { status });
+  }
+  for (const status of ['processing', 'completed']) {
+    await db.doc('deletionRequests/pend-owner').update({ status });
+    await assert.rejects(requireMemberSession(db, 'pend-owner', sessionBefore, true), denied); // never reachable once the operator holds it
+  }
+  await db.doc('deletionRequests/pend-owner').update({ status: 'rejected' });
+  await requireMemberSession(db, 'pend-owner', sessionBefore); // a rejected request restores normal access
 });
 
 test('profile ages change at UTC calendar boundaries and invalid legacy dates fall back', () => {

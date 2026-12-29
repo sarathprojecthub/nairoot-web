@@ -42,7 +42,7 @@ export async function POST(request: Request, context: RouteContext<'/api/member/
     }
     const db = adminFirestore();
     // Discover, profile and batch reads fold the same session check into their own transaction (fewer reads).
-    if (!['discover', 'profile', 'profiles'].includes(action)) await requireMemberSession(db, uid, decoded.auth_time);
+    if (!['discover', 'profile', 'profiles'].includes(action)) await requireMemberSession(db, uid, decoded.auth_time, action === 'delete-account');
     if (action === 'photo') return reply(await uploadPhoto(db, uid, request));
     if (!['discover', 'profile', 'profiles', 'introduce', 'accept', 'decline', 'message', 'read', 'adult-profile', 'report', 'owner-photo', 'contact', 'delete-account'].includes(action)) {
       return reply({ error: 'Unknown operation.' }, 404);

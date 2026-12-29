@@ -38,11 +38,12 @@ function deletionLocked(data: DocumentData | undefined): boolean {
   return data?.status === 'processing' || data?.status === 'completed';
 }
 
-export async function requireMemberSession(db: Firestore, uid: string, authTime: number) {
+// `allowPendingDeletion` is only for the idempotent `delete-account` call, so a member can still read their request status.
+export async function requireMemberSession(db: Firestore, uid: string, authTime: number, allowPendingDeletion = false) {
   const [account, deletion, lock] = await db.getAll(
     db.doc(`users/${uid}`), db.doc(`deletionRequests/${uid}`), db.doc(`accountDeletionLocks/${uid}`),
   );
-  assertSession(account.data(), deletion.data(), lock.exists, authTime);
+  assertSession(account.data(), deletion.data(), lock.exists, authTime, allowPendingDeletion);
 }
 
 function profileAllowed(data: DocumentData | undefined): data is DocumentData {
@@ -67,10 +68,16 @@ function blockRefs(db: Firestore, a: string, b: string) {
 
 const SESSION_DENIED = 'This account session no longer has access. Sign in again or contact support.';
 
-function assertSession(account: DocumentData | undefined, deletion: DocumentData | undefined, lockExists: boolean, authTime: number) {
+const DELETION_PENDING_DENIED = 'Your account deletion request is in progress, so this account can no longer be used.';
+
+// The member session gate. A deletion request that is requested, verifying, processing or completed ends all member
+// access immediately, whatever the age of the caller's token: the state is read from Firestore on every request, so
+// sessions issued before the request cannot carry on. Only a rejected request lifts the restriction.
+function assertSession(account: DocumentData | undefined, deletion: DocumentData | undefined, lockExists: boolean, authTime: number, allowPendingDeletion = false) {
   if ((account && (!accountAllowed(account) || authTime < (account.minAuthTime ?? 0))) || deletionLocked(deletion) || lockExists) {
     throw new MemberError(403, SESSION_DENIED);
   }
+  if (!allowPendingDeletion && deletionPending(deletion)) throw new MemberError(403, DELETION_PENDING_DENIED);
 }
 
 const IN_QUERY_LIMIT = 30;
@@ -597,7 +604,7 @@ export async function reservePhotoUpload(db: Firestore, uid: string) {
     const [viewer, profile, deletion, lock] = await tx.getAll(
       db.doc(`users/${uid}`), db.doc(`profiles/${uid}`), db.doc(`deletionRequests/${uid}`), db.doc(`accountDeletionLocks/${uid}`),
     );
-    if (!accountComplete(viewer.data()) || deletionLocked(deletion.data()) || lock.exists
+    if (!accountComplete(viewer.data()) || deletionPending(deletion.data()) || lock.exists
         || (profile.exists && !adultProfile(profile.data()))) {
       throw new MemberError(403, 'Photo uploads are restricted.');
     }
