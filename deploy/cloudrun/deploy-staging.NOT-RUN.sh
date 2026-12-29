@@ -33,13 +33,13 @@ d2_build() {  # uploads the checked context and builds in Cloud Build, Mumbai, d
   echo "#   $G artifacts docker images list $AR --project=$HOST --include-tags --format='value(version,tags)' | head -3"
 }
 
-d3_deploy() {
+d3_deploy() {  # DEPLOY_EXTRA="--no-traffic --tag=next" deploys a revision that gets no traffic until you shift it (preferred)
   [ -n "$DIGEST" ] || { echo "export DIGEST=sha256:... (from d2) first"; return 1; }
   local origin="https://$SERVICE-$HOST_NUMBER.$REGION.run.app"   # expected URL form; d4 checks the real one
   run $G run deploy "$SERVICE" --project="$HOST" --region="$REGION" --image="$AR@$DIGEST" \
     --service-account="$RUNTIME_SA" --allow-unauthenticated --ingress=all \
     --min-instances=0 --max-instances=1 --concurrency=10 --cpu=1 --memory=1Gi --timeout=30 --cpu-throttling --no-cpu-boost \
-    --labels=env=staging,app=nairoot-web \
+    --labels=env=staging,app=nairoot-web ${DEPLOY_EXTRA:-} \
     --set-env-vars="APP_ENV=staging,FIREBASE_ADMIN_AUTH_MODE=cloud-run-adc,FIREBASE_ADMIN_PROJECT_ID=nairroot-staging,FIREBASE_ADMIN_CLIENT_EMAIL=$RUNTIME_SA,CLOUDINARY_CLOUD_NAME=dxee0x4hf,CLOUDINARY_STAGING_SHARED_CLOUD=true,CLOUDINARY_STAGING_ASSET_NAMESPACE=nairroot-staging,MEMBER_PHOTO_DELIVERY_ORIGIN=$origin,RATE_LIMIT_TRUSTED_PROXY_HOPS=1,$(sed -n 's/^\(NEXT_PUBLIC_FIREBASE_[A-Z_]*=.*\)$/\1/p' <("$HERE/public-build-values.sh") | paste -sd, -)" \
     --set-secrets="CLOUDINARY_API_KEY=staging-CLOUDINARY_API_KEY:$SECRET_VERSION,CLOUDINARY_API_SECRET=staging-CLOUDINARY_API_SECRET:$SECRET_VERSION,MEMBER_PHOTO_GRANT_KEY=staging-MEMBER_PHOTO_GRANT_KEY:$SECRET_VERSION"
 }
