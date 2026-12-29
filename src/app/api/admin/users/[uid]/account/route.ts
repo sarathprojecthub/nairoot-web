@@ -1,4 +1,5 @@
 import { verifyOperatorToken } from '@/lib/server/adminAuthorization';
+import { addressGate } from '@/lib/server/rateLimit';
 import { NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminFirestore, FirebaseAdminConfigError } from '@/lib/server/firebaseAdmin';
@@ -30,6 +31,8 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ uid: string }> },
 ) {
+  const limited = addressGate(request, 'admin');
+  if (limited) return limited;
   try {
     const { uid } = await context.params;
     const firestore = adminFirestore();

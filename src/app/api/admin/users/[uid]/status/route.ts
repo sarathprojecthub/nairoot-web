@@ -1,4 +1,5 @@
 import { FieldValue } from 'firebase-admin/firestore';
+import { addressGate } from '@/lib/server/rateLimit';
 import { requesterFor } from '@/lib/server/adminAuthorization';
 import { adminAuth, adminFirestore } from '@/lib/server/firebaseAdmin';
 import { readLimitedBody } from '@/lib/server/readLimitedBody';
@@ -10,6 +11,8 @@ function reply(error: string | null, status: number) {
 }
 
 export async function POST(request: Request, context: { params: Promise<{ uid: string }> }) {
+  const limited = addressGate(request, 'admin');
+  if (limited) return limited;
   const actor = await requesterFor(request);
   if (!actor) return reply('Sign in again to continue.', 401);
 

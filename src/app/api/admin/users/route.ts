@@ -1,4 +1,5 @@
 import { verifyOperatorToken } from '@/lib/server/adminAuthorization';
+import { addressGate } from '@/lib/server/rateLimit';
 import { NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminFirestore, FirebaseAdminConfigError } from '@/lib/server/firebaseAdmin';
@@ -175,6 +176,8 @@ function buildDeps(): ResolveAdminDirectoryDeps {
 }
 
 export async function GET(request: Request) {
+  const limited = addressGate(request, 'admin');
+  if (limited) return limited;
   try {
     const url = new URL(request.url);
     const result = await resolveAdminDirectoryRequest(

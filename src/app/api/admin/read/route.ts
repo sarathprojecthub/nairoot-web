@@ -1,4 +1,5 @@
 import { adminFirestore } from '@/lib/server/firebaseAdmin';
+import { addressGate } from '@/lib/server/rateLimit';
 import { requesterFor } from '@/lib/server/adminAuthorization';
 import { assignedEvidence, auditEvidence, operatorPermissions } from '@/lib/server/adminEvidence';
 import { authenticatedPhotoPath, photoGrantUrl } from '@/lib/server/restrictedPhotoToken';
@@ -29,6 +30,8 @@ function project(snapshot: FirebaseFirestore.DocumentSnapshot, fields: readonly 
 }
 
 export async function POST(request: Request) {
+  const limited = addressGate(request, 'admin');
+  if (limited) return limited;
   const decoded = await requesterFor(request);
   if (!decoded) return response({ error: 'Sign in to continue.' }, 401);
   let input;
