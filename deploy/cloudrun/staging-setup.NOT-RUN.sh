@@ -84,10 +84,12 @@ s8_grant_runtime_on_app_project() {  # the same 8 permissions validated on 2026-
   done
 }
 
-s9_budget() {  # alerts only; see the spend-cap section of the readiness report for the (unverified) cap
-  echo "# Console: Billing > Budgets & alerts > Create budget, scope: project $HOST only, amount e.g. USD 5, alerts 50/90/100%."
-  echo "# Spend cap (blocks new Cloud Run requests at the cap): configure per Google's page after it has been read; this gcloud"
-  echo "# version ($($G version --format='value(\"Google Cloud SDK\")' 2>/dev/null)) has no spend-cap flag."
+s9_budget() {  # READ-ONLY check of the two budgets (needs billingbudgets.googleapis.com enabled on the host; budgets themselves are made in the Console)
+  : "${BILLING_ACCOUNT:?export BILLING_ACCOUNT first}"
+  $G billing budgets list --billing-account="$BILLING_ACCOUNT" --billing-project="$HOST" \
+    --format='table(displayName,amount.specifiedAmount.units:label=INR,budgetFilter.creditTypesTreatment:label=CREDITS,budgetFilter.projects.list():label=PROJECTS,budgetFilter.services.list():label=SERVICES,spendCap.outputState:label=SPENDCAP)'
+  echo "# Expect: cap budget = 100 INR, EXCLUDE_ALL_CREDITS, your project NUMBER, services/152E-C115-5142, CONFIGURED."
+  echo "# Expect: alert budget = 100 INR, EXCLUDE_ALL_CREDITS (INCLUDE_ALL_CREDITS means it stays silent while promotional credits last)."
 }
 
 if [ "$#" -eq 0 ]; then
