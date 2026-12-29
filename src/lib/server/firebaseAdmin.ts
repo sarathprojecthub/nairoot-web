@@ -49,13 +49,15 @@ function localAuth() {
 function ensureAdminApp() {
   const staging = validateStagingEnvironment(process.env);
   if (staging) {
-    const name = staging.localQa ? 'staging-local-qa' : 'staging-vercel-oidc';
+    const name = staging.localQa ? 'staging-local-qa' : staging.cloudRun ? 'staging-cloud-run' : 'staging-vercel-oidc';
     const active = getApps().find(app => app.name === name);
     if (active) {
       if (active.options.projectId !== staging.projectId) throw new FirebaseAdminConfigError('The existing Firebase Admin app is outside staging.');
       return active;
     }
-    const credential = staging.localQa ? stagingLocalQaCredential(localAuth()) : stagingAuthCredential(stagingClient());
+    // Cloud Run: the runtime service account of the host project, reached through the metadata server (no key, no federation).
+    const credential = staging.localQa ? stagingLocalQaCredential(localAuth())
+      : staging.cloudRun ? applicationDefault() : stagingAuthCredential(stagingClient());
     return initializeApp({ projectId: staging.projectId, credential }, name);
   }
 
@@ -71,6 +73,10 @@ function ensureAdminApp() {
   }
   const clientEmail = getClientEmail();
   const privateKey = getPrivateKey();
+
+  if (process.env.K_SERVICE && (clientEmail || privateKey)) {
+    throw new FirebaseAdminConfigError('Service account keys must not be configured on Cloud Run; use the attached service account.');
+  }
 
   if (clientEmail && privateKey) {
     return initializeApp({
@@ -90,6 +96,11 @@ function ensureAdminApp() {
     });
   }
 
+  // Cloud Run production: the attached service account through the metadata server. Keys are refused on this platform.
+  if (process.env.K_SERVICE) {
+    return initializeApp({ credential: applicationDefault(), projectId });
+  }
+
   throw new FirebaseAdminConfigError(
     'Firebase Admin credentials are not configured. Set FIREBASE_ADMIN_CLIENT_EMAIL and FIREBASE_ADMIN_PRIVATE_KEY for Vercel, or GOOGLE_APPLICATION_CREDENTIALS for local/server ADC.',
   );
@@ -102,6 +113,7 @@ export function adminAuth() {
 export function adminFirestore() {
   const staging = validateStagingEnvironment(process.env);
   if (staging?.localQa) return localQaFirestore ??= stagingLocalQaFirestore(localAuth());
+  if (staging?.cloudRun) return getFirestore(ensureAdminApp());
   if (staging) return federatedFirestore ??= stagingFirestoreClient(stagingClient());
   return getFirestore(ensureAdminApp());
 }

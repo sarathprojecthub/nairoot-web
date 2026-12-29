@@ -5,6 +5,7 @@ import { adminAuth, adminFirestore } from '@/lib/server/firebaseAdmin';
 import { authorizeRestrictedPhoto } from '@/lib/server/memberSafety';
 import { fetchProviderPhoto } from '@/lib/server/photoFetch';
 import { authenticatedPhotoPath, photoTransformation, verifyPhotoGrant } from '@/lib/server/restrictedPhotoToken';
+import { clientAddress, rateLimitConfig, sharedBuckets, tooManyRequests } from '@/lib/server/rateLimit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -13,10 +14,24 @@ export const maxDuration = 30;
 
 const headers = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' };
 
-export async function GET(_request: Request, context: { params: Promise<{ grant: string }> }) {
+export async function GET(request: Request, context: { params: Promise<{ grant: string }> }) {
+  const limits = rateLimitConfig();
+  const address = 'ip:' + clientAddress(request);
+  if (limits.enabled) {
+    const gate = sharedBuckets.take(address, limits.ip);
+    if (!gate.ok) return tooManyRequests(gate.retryAfterSec);
+  }
   const { grant: token } = await context.params;
   const grant = verifyPhotoGrant(token);
-  if (!grant) return new Response(null, { status: 404, headers });
+  if (!grant) {
+    if (limits.enabled) sharedBuckets.charge(address, limits.ip, limits.authFailureCost);
+    return new Response(null, { status: 404, headers });
+  }
+  // Per-member limit on the bandwidth-heavy route. 429 is retried by the app's photo loader like a transient 503.
+  if (limits.enabled) {
+    const member = sharedBuckets.take('photo:' + grant.viewer, limits.photo);
+    if (!member.ok) return tooManyRequests(member.retryAfterSec);
+  }
 
   try {
     const viewer = await adminAuth().getUser(grant.viewer);

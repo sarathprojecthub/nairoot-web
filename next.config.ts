@@ -4,6 +4,8 @@ import { validateStagingEnvironment } from './src/lib/server/stagingEnvironment'
 const staging = validateStagingEnvironment(process.env);
 
 const nextConfig: NextConfig = {
+  // Self-contained server for the Cloud Run container image (NEXT_OUTPUT=standalone at build time). Other hosts are unaffected.
+  ...(process.env.NEXT_OUTPUT === 'standalone' && { output: 'standalone' as const }),
   async headers() {
     return [
       {

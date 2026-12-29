@@ -8,4 +8,7 @@ export const stagingFirebaseIdentity = {
   issuer: 'https://oidc.vercel.com/sarathprojecthub',
   audience: 'https://vercel.com/sarathprojecthub',
   subject: 'owner:sarathprojecthub:project:nairoot-web-staging:environment:preview',
+  // Cloud Run staging host: a separate billed project whose runtime service account holds two least-privilege custom roles on this project.
+  cloudRunHostProject: 'nairoot-host-staging',
+  cloudRunServiceAccount: 'web-runtime@nairoot-host-staging.iam.gserviceaccount.com',
 } as const;

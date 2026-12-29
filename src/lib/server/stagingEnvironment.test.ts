@@ -112,3 +112,34 @@ for (const origin of ['http://localhost:3000', 'http://192.168.1.5:3000', 'http:
 test('without the opt-in flag a loopback origin is still rejected on Preview', () => {
   assert.throws(() => validateStagingEnvironment({ ...env, MEMBER_PHOTO_DELIVERY_ORIGIN: 'http://10.0.2.2:3000' }), /MEMBER_PHOTO_DELIVERY_ORIGIN/);
 });
+
+const cloudRun = {
+  ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('VERCEL'))),
+  K_SERVICE: 'nairoot-web',
+  FIREBASE_ADMIN_AUTH_MODE: 'cloud-run-adc',
+  FIREBASE_ADMIN_CLIENT_EMAIL: 'web-runtime@nairoot-host-staging.iam.gserviceaccount.com',
+  MEMBER_PHOTO_DELIVERY_ORIGIN: 'https://nairoot-web-abc123-el.a.run.app',
+};
+
+test('accepts Cloud Run staging that uses the pinned host service account and a run.app origin', () => {
+  assert.deepEqual(validateStagingEnvironment(cloudRun), { projectId: 'nairroot-staging', cloud: 'fixture-staging', cloudRun: true });
+});
+
+test('Cloud Run without the staging marker is the normal production path', () => {
+  assert.equal(validateStagingEnvironment({ K_SERVICE: 'nairoot-web', NEXT_PUBLIC_FIREBASE_PROJECT_ID: 'nairoot-app' }), null);
+});
+
+for (const [key, value] of Object.entries({
+  FIREBASE_ADMIN_CLIENT_EMAIL: 'nairoot-staging-web-admin@nairroot-staging.iam.gserviceaccount.com', // the Vercel identity must not run here
+  FIREBASE_ADMIN_AUTH_MODE: 'vercel-oidc',
+  FIREBASE_ADMIN_PRIVATE_KEY: 'a-key',
+  GOOGLE_APPLICATION_CREDENTIALS: '/tmp/key.json',
+  MEMBER_PHOTO_DELIVERY_ORIGIN: 'https://example.com',
+  DEV_ADMIN_SECRET: 'secret',
+  VERCEL_ENV: 'preview',
+})) {
+  test('Cloud Run staging rejects ' + key + ' without printing the value', () => {
+    assert.throws(() => validateStagingEnvironment({ ...cloudRun, [key]: value }), (error: Error) =>
+      !error.message.includes(value));
+  });
+}

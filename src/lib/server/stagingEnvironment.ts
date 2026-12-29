@@ -22,8 +22,14 @@ const localQaOrigin = /^http:\/\/(?:10\.0\.2\.2|127\.0\.0\.1):[1-9][0-9]{3,4}$/;
 
 export function validateStagingEnvironment(env: Readonly<Record<string, string | undefined>>) {
   const local = env.LOCAL_QA_STAGING === '1';
+  // Cloud Run is recognised only by the platform-set K_SERVICE variable and only for the staging marker; it uses the attached
+  // service account through Application Default Credentials, never a key.
+  const cloudRun = Boolean(env.K_SERVICE) && env.APP_ENV === 'staging';
   if (local && (env.NODE_ENV === 'production' || Object.keys(env).some(name => /^VERCEL(?:_|$)/.test(name) && env[name]))) {
     throw new Error('Local staging QA cannot run on Vercel or in a production build.');
+  }
+  if (cloudRun && (local || Object.keys(env).some(name => /^VERCEL(?:_|$)/.test(name) && env[name]))) {
+    throw new Error('Cloud Run staging cannot be combined with local QA or Vercel settings.');
   }
   const preview = env.VERCEL_ENV === 'preview';
   if (env.VERCEL_ENV === 'production' && env.APP_ENV === 'staging') {
@@ -36,12 +42,16 @@ export function validateStagingEnvironment(env: Readonly<Record<string, string |
 
   const issues = new Set<string>();
   if (env.APP_ENV !== 'staging') issues.add('APP_ENV');
-  const expected = { ...expectedFirebase, ...(local && { FIREBASE_ADMIN_AUTH_MODE: 'adc-impersonation' }) };
+  const expected = {
+    ...expectedFirebase,
+    ...(local && { FIREBASE_ADMIN_AUTH_MODE: 'adc-impersonation' }),
+    ...(cloudRun && { FIREBASE_ADMIN_AUTH_MODE: 'cloud-run-adc', FIREBASE_ADMIN_CLIENT_EMAIL: identity.cloudRunServiceAccount }),
+  };
   for (const [name, value] of Object.entries(expected)) {
     if (env[name] !== value) issues.add(name);
   }
-  if (!preview && !local) issues.add('VERCEL_ENV');
-  if (!local && env.VERCEL_PROJECT_ID !== identity.vercelProjectId) issues.add('VERCEL_PROJECT_ID');
+  if (!preview && !local && !cloudRun) issues.add('VERCEL_ENV');
+  if (!local && !cloudRun && env.VERCEL_PROJECT_ID !== identity.vercelProjectId) issues.add('VERCEL_PROJECT_ID');
   for (const name of Object.keys(env)) {
     if (env[name] && (
       /^(?:NEXT_PUBLIC_)?CLOUDINARY_.*(?:PRESET|UPLOAD_URL)/.test(name)
@@ -67,6 +77,8 @@ export function validateStagingEnvironment(env: Readonly<Record<string, string |
     const vercelHosts = [env.VERCEL_URL, env.VERCEL_BRANCH_URL];
     if (local) {
       if (!localQaOrigin.test(delivery ?? '') || url.origin !== delivery) issues.add('MEMBER_PHOTO_DELIVERY_ORIGIN');
+    } else if (cloudRun && !url.hostname.endsWith('.run.app')) {
+      issues.add('MEMBER_PHOTO_DELIVERY_ORIGIN');
     } else if (url.protocol !== 'https:' || url.origin !== delivery || url.hostname === 'nairoot-web.vercel.app'
       || url.hostname === 'thenairroot.com' || url.hostname.endsWith('.thenairroot.com')
       || (preview && !vercelHosts.includes(url.host))) {
@@ -79,5 +91,5 @@ export function validateStagingEnvironment(env: Readonly<Record<string, string |
   if (issues.size) {
     throw new Error('Unsafe or incomplete staging environment. Check: ' + [...issues].sort().join(', '));
   }
-  return { cloud: cloud!, projectId, ...(local && { localQa: true as const }) };
+  return { cloud: cloud!, projectId, ...(local && { localQa: true as const }), ...(cloudRun && { cloudRun: true as const }) };
 }

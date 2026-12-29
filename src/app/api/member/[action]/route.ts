@@ -4,6 +4,7 @@ import {
 } from '@/lib/server/memberSafety';
 import { uploadPhoto } from '@/lib/server/memberPhoto';
 import { readLimitedBody } from '@/lib/server/readLimitedBody';
+import { clientAddress, rateLimitConfig, sharedBuckets, tooManyRequests } from '@/lib/server/rateLimit';
 
 export const runtime = 'nodejs';
 
@@ -12,14 +13,33 @@ function reply(value: unknown, status = 200) {
 }
 
 export async function POST(request: Request, context: RouteContext<'/api/member/[action]'>) {
+  const limits = rateLimitConfig();
+  const address = 'ip:' + clientAddress(request);
+  // Cheapest check first: no credential work, network call or database read happens for an address that is over its rate.
+  if (limits.enabled) {
+    const gate = sharedBuckets.take(address, limits.ip);
+    if (!gate.ok) return tooManyRequests(gate.retryAfterSec);
+  }
   const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
-  if (!token) return reply({ error: 'Authentication required.' }, 401);
+  if (!token) {
+    if (limits.enabled) sharedBuckets.charge(address, limits.ip, limits.authFailureCost);
+    return reply({ error: 'Authentication required.' }, 401);
+  }
   try {
     const auth = adminAuth();
     const decoded = await auth.verifyIdToken(token, true).catch(() => null);
-    if (!decoded) return reply({ error: 'Authentication required.' }, 401);
+    if (!decoded) {
+      if (limits.enabled) sharedBuckets.charge(address, limits.ip, limits.authFailureCost);
+      return reply({ error: 'Authentication required.' }, 401);
+    }
     const uid = documentId(decoded.uid);
     const { action } = await context.params;
+    if (limits.enabled) {
+      const member = action === 'photo'
+        ? sharedBuckets.take('upload:' + uid, limits.upload)
+        : sharedBuckets.take('api:' + uid, limits.api);
+      if (!member.ok) return tooManyRequests(member.retryAfterSec);
+    }
     const db = adminFirestore();
     // Discover, profile and batch reads fold the same session check into their own transaction (fewer reads).
     if (!['discover', 'profile', 'profiles'].includes(action)) await requireMemberSession(db, uid, decoded.auth_time);
