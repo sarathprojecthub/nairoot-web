@@ -1,0 +1,39 @@
+# Builds the staging image in Cloud Build (region asia-south1) and pushes it to Artifact Registry. It does NOT deploy: deployment
+# is a separate, explicit `gcloud run deploy` of the resulting image digest (see deploy-staging.NOT-RUN.sh).
+#
+# Source is the directory produced by make-build-context.sh. The Dockerfile takes only the six public NEXT_PUBLIC_FIREBASE_*
+# values as build arguments; no secret is a substitution, a build argument or an environment variable of this build.
+#
+#   gcloud builds submit <context-dir> --project=nairoot-host-staging --region=asia-south1 \
+#     --config=deploy/cloudrun/cloudbuild.yaml --service-account=projects/nairoot-host-staging/serviceAccounts/build-staging@nairoot-host-staging.iam.gserviceaccount.com \
+#     --substitutions=...   (full command, with the public values, is in deploy-staging.NOT-RUN.sh)
+substitutions:
+  _REGION: asia-south1
+  _REPO: web
+  _IMAGE: nairoot-web-staging
+  _API_KEY: ''
+  _AUTH_DOMAIN: ''
+  _PROJECT_ID: ''
+  _STORAGE_BUCKET: ''
+  _SENDER_ID: ''
+  _APP_ID: ''
+steps:
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --tag=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:$BUILD_ID
+      - --build-arg=NEXT_PUBLIC_FIREBASE_API_KEY=${_API_KEY}
+      - --build-arg=NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=${_AUTH_DOMAIN}
+      - --build-arg=NEXT_PUBLIC_FIREBASE_PROJECT_ID=${_PROJECT_ID}
+      - --build-arg=NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=${_STORAGE_BUCKET}
+      - --build-arg=NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=${_SENDER_ID}
+      - --build-arg=NEXT_PUBLIC_FIREBASE_APP_ID=${_APP_ID}
+      - .
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:$BUILD_ID
+options:
+  # Required when a user-specified build service account is used (no default logs bucket access). Logs go to Cloud Logging.
+  logging: CLOUD_LOGGING_ONLY
+  # Default pool and default machine type (e2-standard-2 in the free-minute allowance); deliberately not upsized.
+timeout: 900s

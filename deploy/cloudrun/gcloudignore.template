@@ -1,0 +1,26 @@
+# Second line of defence: used by `gcloud builds submit <dir>`. The directory is already built from a git archive and checked by
+# make-build-context.sh; this file only matters if someone submits a different directory by mistake.
+.git
+.gitignore
+.env*
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.key
+*.log
+*.apk
+*.aab
+accounts*.json
+google-services*.json
+GoogleService-Info.plist
+*service-account*
+application_default_credentials*
+node_modules
+.next
+.vercel
+deploy
+scripts
+*.md
+*.tsbuildinfo
