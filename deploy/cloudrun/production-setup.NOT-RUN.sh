@@ -54,6 +54,7 @@ TXT
 
 p6_artifact_registry() {
   run $G artifacts repositories create "$REPO" --repository-format=docker --location="$REGION" --project="$HOST" --description="Production web images"
+  run $G artifacts repositories set-cleanup-policies "$REPO" --location="$REGION" --project="$HOST" --policy="$(dirname "$0")/production-policy.cleanup.json" --no-dry-run
 }
 
 p7_source_bucket() {
@@ -65,6 +66,7 @@ p7_source_bucket() {
 p8_service_accounts() {  # runtime SA: NO keys. Build SA: write images to ONE repo + logs + read source. No deploy rights, no secrets.
   run $G iam service-accounts create web-runtime --project="$HOST" --display-name="Production web runtime (no keys)"
   run $G iam service-accounts create build-prod --project="$HOST" --display-name="Production image builder"
+  [ "${RUN:-0}" = 1 ] && sleep 15   # IAM propagation before the bindings below
   run $G artifacts repositories add-iam-policy-binding "$REPO" --location="$REGION" --project="$HOST" --member="serviceAccount:$BUILD_SA" --role=roles/artifactregistry.writer
   run $G projects add-iam-policy-binding "$HOST" --member="serviceAccount:$BUILD_SA" --role=roles/logging.logWriter --condition=None
   run $G storage buckets add-iam-policy-binding "$SRC_BUCKET" --member="serviceAccount:$BUILD_SA" --role=roles/storage.objectViewer
@@ -90,6 +92,37 @@ p9_budget() {  # READ-ONLY
   $G billing budgets list --billing-account="$BILLING_ACCOUNT" --billing-project="${BUDGET_API_PROJECT:-nairoot-host-staging}" \
     --format='table(displayName,amount.specifiedAmount.units:label=INR,budgetFilter.creditTypesTreatment:label=CREDITS,budgetFilter.projects.list():label=PROJECTS,budgetFilter.services.list():label=SERVICES)'
   echo "# Expect two budgets for this project, both EXCLUDE_ALL_CREDITS, 100 INR."
+}
+
+p10_remove_default_compute_editor() {  # Google auto-grants Editor to the default compute SA. Verified 2026-12-30: no Cloud Run service/job, no builds, no secrets, no repos, no Compute/Functions API, no log activity use it.
+  local num csa; num="$($G projects describe "$HOST" --format='value(projectNumber)')"; csa="$num-compute@developer.gserviceaccount.com"
+  [ "$num" = 223850111959 ] || { echo "refusing: $HOST is $num"; return 1; }
+  run $G projects remove-iam-policy-binding "$HOST" --member="serviceAccount:$csa" --role=roles/editor --condition=None
+  echo "# rollback: $G projects add-iam-policy-binding $HOST --member=serviceAccount:$csa --role=roles/editor --condition=None"
+}
+
+p11_verify_a3() {  # READ-ONLY. Expect: repo web (asia-south1), bucket, 2 SAs with 0 user-managed keys, 3 secrets with 0 versions, no Editor for the compute SA, billing only on the host.
+  hdr "billing (host True; both Firebase projects False)"; for p in "$HOST" "$APP" nairroot-staging; do printf '%s ' "$p"; $G billing projects describe "$p" --format='value(billingEnabled)'; done
+  hdr "repository"; $G artifacts repositories list --project="$HOST" --location="$REGION" --format='table(name.basename(),format,location)'
+  hdr "bucket"; $G storage buckets describe "$SRC_BUCKET" --format='value(name,location,iamConfiguration.publicAccessPrevention,iamConfiguration.uniformBucketLevelAccess.enabled)'
+  hdr "service accounts and user-managed keys (all must be 0)"
+  for sa in "$RUNTIME_SA" "$BUILD_SA"; do echo "$sa keys=$($G iam service-accounts keys list --iam-account="$sa" --managed-by=user --format='value(name)' | wc -l | tr -d ' ')"; done
+  hdr "host project IAM (no Editor/Owner for any service account; build SA = logWriter only)"
+  $G projects get-iam-policy "$HOST" --format=json | python3 -c "
+import json,sys
+for b in json.load(sys.stdin)['bindings']:
+    for m in b['members']:
+        if m.startswith('serviceAccount:'): print(' ',b['role'],m.split(':')[1].split('@')[0])"
+  hdr "secrets (3, versions 0 until you type values)"; for n in CLOUDINARY_API_KEY CLOUDINARY_API_SECRET MEMBER_PHOTO_GRANT_KEY; do echo "prod-$n versions=$($G secrets versions list "prod-$n" --project="$HOST" --format='value(name)' | wc -l | tr -d ' ') accessors=$($G secrets get-iam-policy "prod-$n" --project="$HOST" --format='value(bindings.members)')"; done
+  hdr "cross-project roles on $APP (exactly two custom roles for the runtime SA; nothing for the build SA)"
+  $G projects get-iam-policy "$APP" --format=json | RT="$RUNTIME_SA" python3 -c "
+import json,os,sys
+for b in json.load(sys.stdin)['bindings']:
+    for m in b['members']:
+        if 'nairoot-host' in m: print(' ',b['role'],m)"
+  hdr "staging isolation: no host-prod principal on nairroot-staging, no staging principal on $APP"
+  $G projects get-iam-policy nairroot-staging --format=json | grep -c "nairoot-host-prod" || true
+  $G projects get-iam-policy "$APP" --format=json | grep -c "nairoot-host-staging" || true
 }
 
 if [ "$#" -eq 0 ]; then echo "Steps:"; declare -F | awk '{print "  "$3}' | grep -E '^  p[0-9]'; exit 0; fi
