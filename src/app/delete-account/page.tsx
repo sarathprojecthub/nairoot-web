@@ -44,7 +44,7 @@ export default function DeleteAccountPage() {
       </PolicySection>
 
       <PolicySection title="How long it takes">
-        <p>We normally complete deletion within 30 days of receiving your request. Your profile is hidden during review. Account access is suspended when deletion processing starts. Once deletion is complete you are signed out and cannot sign in to that account again.</p>
+        <p>We complete deletion within 7 days of a verified request (a request made in the app is verified by your signed-in account; an email request starts once we have confirmed ownership). Your profile is hidden during review. Account access is suspended when deletion processing starts. Once deletion is complete you are signed out and cannot sign in to that account again.</p>
       </PolicySection>
 
       <PolicySection title="What is deleted">

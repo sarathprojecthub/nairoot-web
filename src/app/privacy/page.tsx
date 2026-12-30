@@ -77,7 +77,7 @@ export default function PrivacyPage() {
 
       <PolicySection title="Account Deletion">
         <p>You can request deletion in the Android app (Profile → Account → Request account deletion) or by email. Details are on our <a className="font-semibold text-maroon hover:underline" href="/delete-account">account deletion page</a>.</p>
-        <p>We normally complete deletion within 30 days of a request. Deletion removes your account and sign-in details (including a linked Google sign-in), mobile number, profile, photos, interests, matches and notifications. In conversations with other members, the text of your messages is erased and your name and identifiers are removed; the other member keeps their own messages, shown as a conversation with a deleted account.</p>
+        <p>We complete deletion within 7 days of a verified request. Deletion removes your account and sign-in details (including a linked Google sign-in), mobile number, profile, photos, interests, matches and notifications. In conversations with other members, the text of your messages is erased and your name and identifiers are removed; the other member keeps their own messages, shown as a conversation with a deleted account.</p>
         <p>We keep safety reports, moderation records, appeals and admin audit logs where needed for safety, fraud and abuse prevention, dispute resolution or legal compliance, together with a minimal record that the deletion was completed. Content that was included in a safety report may be kept with that report.</p>
       </PolicySection>
 
