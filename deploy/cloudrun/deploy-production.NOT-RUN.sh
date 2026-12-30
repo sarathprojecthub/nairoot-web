@@ -24,9 +24,9 @@ n='projects/'+os.environ['HOSTNUM']; ok_cap=ok_alert=False
 for b in json.load(sys.stdin):
     f=b.get('budgetFilter',{}); u=b.get('amount',{}).get('specifiedAmount',{})
     if f.get('projects')!=[n] or f.get('creditTypesTreatment')!='EXCLUDE_ALL_CREDITS' or u.get('currencyCode')!='INR' or str(u.get('units'))!='100': continue
-    if f.get('services'): ok_cap=True
+    if f.get('services') and b.get('spendCap',{}).get('outputState')=='CONFIGURED': ok_cap=True
     else: ok_alert=True
-if not (ok_cap and ok_alert): sys.exit('refusing: need BOTH budgets (Cloud Run cap + whole-project alert), INR 100, EXCLUDE_ALL_CREDITS, filtered to '+n+' (cap=%s alert=%s)'%(ok_cap,ok_alert))
+if not (ok_cap and ok_alert): sys.exit('refusing: need BOTH budgets (Cloud Run cap WITH spend cap configured + whole-project alert), INR 100, EXCLUDE_ALL_CREDITS, filtered to '+n+' (cap=%s alert=%s)'%(ok_cap,ok_alert))
 print('budget gate OK')" || exit 1
 }
 
