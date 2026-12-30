@@ -5,7 +5,7 @@
 set -euo pipefail
 G="${GCLOUD:-$HOME/google-cloud-sdk/bin/gcloud}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-HOST="${HOST:-nairoot-host-prod}"; HOST_NUMBER="${HOST_NUMBER:?export HOST_NUMBER=<project number of $HOST>}"
+HOST="${HOST:-nairoot-host-prod}"; HOST_NUMBER="${HOST_NUMBER:-223850111959}"  # nairoot-host-prod (verified 2026-12-30); override only for a rehearsal
 REGION=asia-south1; SERVICE=nairoot-web
 AR="$REGION-docker.pkg.dev/$HOST/web/nairoot-web"
 RUNTIME_SA="web-runtime@$HOST.iam.gserviceaccount.com"
@@ -15,9 +15,25 @@ CLOUD_NAME="${CLOUDINARY_CLOUD_NAME:?export CLOUDINARY_CLOUD_NAME (the PRODUCTIO
 run() { echo "+ $*"; [ "${RUN:-0}" = 1 ] && "$@" || true; }
 hdr() { echo; echo "== $1"; }
 
-d1_context() { "$HERE/make-build-context.sh" "$CTX"; }
+# Gate: no build or deploy until BOTH ₹100 budgets exist for this project and EXCLUDE credits (read-only; uses the staging host as API project).
+budget_gate() {
+  [ "$HOST" = nairoot-host-prod ] || return 0
+  $G billing budgets list --billing-account=010F77-DA6416-394DF0 --billing-project="${BUDGET_API_PROJECT:-nairoot-host-staging}" --format=json | HOSTNUM="$HOST_NUMBER" python3 -c "
+import json,os,sys
+n='projects/'+os.environ['HOSTNUM']; ok_cap=ok_alert=False
+for b in json.load(sys.stdin):
+    f=b.get('budgetFilter',{}); u=b.get('amount',{}).get('specifiedAmount',{})
+    if f.get('projects')!=[n] or f.get('creditTypesTreatment')!='EXCLUDE_ALL_CREDITS' or u.get('currencyCode')!='INR' or str(u.get('units'))!='100': continue
+    if f.get('services'): ok_cap=True
+    else: ok_alert=True
+if not (ok_cap and ok_alert): sys.exit('refusing: need BOTH budgets (Cloud Run cap + whole-project alert), INR 100, EXCLUDE_ALL_CREDITS, filtered to '+n+' (cap=%s alert=%s)'%(ok_cap,ok_alert))
+print('budget gate OK')" || exit 1
+}
+
+d1_context() { budget_gate; "$HERE/make-build-context.sh" "$CTX"; }
 
 d2_build() {
+  budget_gate
   local v; v="$("$HERE/public-build-values-production.sh")"; get() { sed -n "s/^NEXT_PUBLIC_FIREBASE_$1=//p" <<<"$v"; }
   [ "$(get PROJECT_ID)" = nairoot-app ] || { echo "refusing: public values are not for nairoot-app"; return 1; }
   run $G builds submit "$CTX" --project="$HOST" --region="$REGION" --config="$HERE/cloudbuild.yaml" \
@@ -27,6 +43,7 @@ d2_build() {
 }
 
 d3_deploy() {  # DEPLOY_EXTRA="--no-traffic --tag=next" first; shift traffic only after d4 + the hosted acceptance suite pass on the tag URL
+  budget_gate
   [ -n "$DIGEST" ] || { echo "export DIGEST=sha256:... (from d2) first"; return 1; }
   local origin="https://$SERVICE-$HOST_NUMBER.$REGION.run.app"
   run $G run deploy "$SERVICE" --project="$HOST" --region="$REGION" --image="$AR@$DIGEST" \

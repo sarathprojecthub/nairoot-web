@@ -38,7 +38,8 @@ p3_link_billing_to_host_only() {  # NEEDS EXPLICIT BILLING APPROVAL. Links the H
 }
 
 p4_enable_apis() {
-  run $G services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com billingbudgets.googleapis.com --project="$HOST"
+  # Exactly the four approved APIs (no billingbudgets here: budgets are read through the staging host's API project, see p9_budget).
+  run $G services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com --project="$HOST"
 }
 
 p5_budgets() {  # budgets are created in the Console (CLI creation is possible but easy to get wrong); this prints exactly what to create and verifies after
@@ -86,7 +87,7 @@ TXT
 
 p9_budget() {  # READ-ONLY
   : "${BILLING_ACCOUNT:?export BILLING_ACCOUNT first}"
-  $G billing budgets list --billing-account="$BILLING_ACCOUNT" --billing-project="$HOST" \
+  $G billing budgets list --billing-account="$BILLING_ACCOUNT" --billing-project="${BUDGET_API_PROJECT:-nairoot-host-staging}" \
     --format='table(displayName,amount.specifiedAmount.units:label=INR,budgetFilter.creditTypesTreatment:label=CREDITS,budgetFilter.projects.list():label=PROJECTS,budgetFilter.services.list():label=SERVICES)'
   echo "# Expect two budgets for this project, both EXCLUDE_ALL_CREDITS, 100 INR."
 }
