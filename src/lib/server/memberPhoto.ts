@@ -2,16 +2,17 @@ import { createHash } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import sharp from 'sharp';
 import { MemberError, reservePhotoUpload } from './memberSafety';
-import { stagingMediaEnabled, stagingMediaRoot } from './mediaNamespace';
+import { productionMediaRoot, stagingMediaEnabled, stagingMediaRoot } from './mediaNamespace';
 import { photoGrantUrl } from './restrictedPhotoToken';
 import { readLimitedBody } from './readLimitedBody';
 
 const MAX_BYTES = 3 * 1024 * 1024;
 
 /**
- * Signed Cloudinary upload parameters. In staging the shared cloud uses dynamic folders, where a
- * slash-separated public_id is only a name, so the asset folder is signed explicitly. Production
- * parameters are unchanged. Keys are sorted because Cloudinary signs them alphabetically.
+ * Signed Cloudinary upload parameters. The shared cloud uses dynamic folders, where a slash-separated public_id is only
+ * a name, so the asset folder is signed explicitly in BOTH environments: it is what the folder-scoped runtime keys are
+ * authorised on (staging: nairroot-staging/..., production: bandhan/...). The public_id, authenticated delivery type and
+ * overwrite=false are unchanged. Keys are sorted because Cloudinary signs them alphabetically.
  */
 /**
  * A 4xx answer from the provider means it refused the request and can never create the asset later, so the
@@ -23,10 +24,9 @@ export function isDefinitiveUploadRejection(status: number): boolean {
 }
 
 export function photoUploadParams(publicId: string, uid: string, timestamp: string, staging = stagingMediaEnabled()) {
-  const assetFolder = staging ? `${stagingMediaRoot}/users/${uid}/photos` : undefined;
-  if (assetFolder && !publicId.startsWith(`${assetFolder}/`)) throw new MemberError(503, 'Photo uploads are temporarily unavailable.');
-  const params: Record<string, string> = { overwrite: 'false', public_id: publicId, timestamp, type: 'authenticated',
-    ...(assetFolder && { asset_folder: assetFolder }) };
+  const assetFolder = `${staging ? stagingMediaRoot : productionMediaRoot}/users/${uid}/photos`;
+  if (!publicId.startsWith(`${assetFolder}/`)) throw new MemberError(503, 'Photo uploads are temporarily unavailable.');
+  const params: Record<string, string> = { overwrite: 'false', public_id: publicId, timestamp, type: 'authenticated', asset_folder: assetFolder };
   return { params: Object.fromEntries(Object.entries(params).sort(([a], [b]) => (a < b ? -1 : 1))), assetFolder };
 }
 
@@ -82,7 +82,7 @@ export async function uploadPhoto(db: Firestore, uid: string, request: Request, 
   if (result.public_id !== publicId || result.format !== 'jpg' || !Number.isSafeInteger(result.version)
       || result.version < 1) throw new MemberError(502, 'Photo upload could not be confirmed.');
   if (result.type !== 'authenticated') throw new MemberError(502, 'Protected upload could not be confirmed.');
-  if (assetFolder && result.asset_folder !== assetFolder) throw new MemberError(502, 'Photo upload could not be confirmed.');
+  if (result.asset_folder !== assetFolder) throw new MemberError(502, 'Photo upload could not be confirmed.');
   const url = `https://res.cloudinary.com/${cloudName}/image/authenticated/v${result.version}/${publicId}.jpg`;
   const attached = await db.runTransaction(async tx => {
     const [operation, deletion] = await tx.getAll(pending, lock);

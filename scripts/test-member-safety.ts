@@ -196,8 +196,9 @@ test('uploads validate bytes, authenticate ownership upstream and enforce attemp
     assert.match(String(publicId), /^bandhan\/users\/photographer\/photos\/[a-f0-9-]+$/);
     assert.equal(init.body.get('overwrite'), 'false');
     assert.equal(init.body.get('type'), 'authenticated');
+    assert.equal(init.body.get('asset_folder'), 'bandhan/users/photographer/photos');
     assert.match(String(init.body.get('signature')), /^[a-f0-9]{64}$/);
-    return Response.json({ public_id: publicId, format: 'jpg', version: 1, type: 'authenticated' });
+    return Response.json({ public_id: publicId, format: 'jpg', version: 1, type: 'authenticated', asset_folder: init.body.get('asset_folder') });
   };
   const valid = await sharp({ create: { width: 12, height: 12, channels: 3, background: '#456789' } }).jpeg().toBuffer();
   const request = (body: Buffer, type = 'image/jpeg') => new Request('http://localhost/photo', {
@@ -227,7 +228,7 @@ test('definitive provider rejections release the pending upload, transient failu
   const respond = (status: number): typeof fetch => async () => new Response(JSON.stringify({ error: 'x' }), { status });
   const ok: typeof fetch = async (_url, init) => {
     const publicId = (init!.body as FormData).get('public_id');
-    return Response.json({ public_id: publicId, format: 'jpg', version: 3, type: 'authenticated' });
+    return Response.json({ public_id: publicId, format: 'jpg', version: 3, type: 'authenticated', asset_folder: (init!.body as FormData).get('asset_folder') });
   };
 
   for (const status of [400, 403, 404]) {
@@ -435,7 +436,7 @@ test('an upload settling after the deletion lock never writes an owner photo rec
     const form = init?.body as FormData;
     entered();
     await settle;
-    return Response.json({ public_id: form.get('public_id'), format: 'jpg', type: 'authenticated', version: 1 });
+    return Response.json({ public_id: form.get('public_id'), format: 'jpg', type: 'authenticated', version: 1, asset_folder: form.get('asset_folder') });
   };
   const operation = assert.rejects(uploadPhoto(db, uid, request(), provider), rejectsWith(403));
   await Promise.race([operation.then(() => { throw new Error('Upload failed before provider dispatch'); }), dispatched]);
