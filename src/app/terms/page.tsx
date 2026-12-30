@@ -13,10 +13,15 @@ export default function TermsPage() {
       title="Terms of Service"
       subtitle="These terms explain the expectations for using The Nair Root respectfully and safely."
     >
-      <p className="text-sm font-semibold text-muted">Last updated: July 14, 2026</p>
+      <p className="text-sm font-semibold text-muted">Last updated: December 30, 2026</p>
 
       <PolicySection title="Purpose of the Service">
         <p>The Nair Root is a matrimony and introduction app for serious, respectful matrimonial exploration. It is designed to help people and families discover compatible introductions with context and care.</p>
+      </PolicySection>
+
+      <PolicySection title="Eligibility">
+        <p>You must be at least 18 years old, and at or above the minimum legal age to marry under the laws that apply to you, to create an account or use The Nair Root. By creating an account you confirm that you meet this requirement. The Nair Root is not directed at anyone under 18.</p>
+        <p>We may ask you to confirm your age, and we may suspend or remove an account that we reasonably believe belongs to someone who is not eligible.</p>
       </PolicySection>
 
       <PolicySection title="Your Responsibilities">
@@ -46,6 +51,11 @@ export default function TermsPage() {
 
       <PolicySection title="Changes and Availability">
         <p>We may improve, change, pause, or discontinue parts of the service over time. We may update these terms as the product develops.</p>
+      </PolicySection>
+
+      <PolicySection title="Grievance Officer">
+        <p>If you have a complaint about content, an account, a privacy matter or how we handled a request, contact our Grievance Officer: <strong>Sarath M</strong>, email <a className="font-semibold text-maroon hover:underline" href="mailto:hello@thenairroot.com">hello@thenairroot.com</a>.</p>
+        <p>We aim to acknowledge a complaint within 2 business days and to resolve it within 15 days, and we will tell you the outcome.</p>
       </PolicySection>
 
       <PolicySection title="Contact">

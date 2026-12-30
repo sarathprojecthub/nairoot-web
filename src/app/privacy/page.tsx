@@ -13,7 +13,7 @@ export default function PrivacyPage() {
       title="Privacy Policy"
       subtitle="We built The Nair Root for serious matrimonial introductions, with privacy, safety, and clarity at the center of the experience."
     >
-      <p className="text-sm font-semibold text-muted">Last updated: December 8, 2026</p>
+      <p className="text-sm font-semibold text-muted">Last updated: December 30, 2026</p>
 
       <PolicySection title="Information We Collect">
         <PolicyList
@@ -60,13 +60,30 @@ export default function PrivacyPage() {
         <p>Admin access is restricted and intended for support, moderation, abuse prevention, troubleshooting, and compliance. Sensitive admin access may be recorded in audit logs.</p>
       </PolicySection>
 
+      <PolicySection title="Eligibility and Age">
+        <p>The Nair Root is only for adults aged 18 or older. We do not knowingly collect information from anyone under 18. If we learn that an account belongs to someone under 18, we will remove it and the information associated with it.</p>
+      </PolicySection>
+
+      <PolicySection title="How Long We Keep Information">
+        <PolicyList
+          items={[
+            'Account, profile, photos, introductions and messages: kept while your account is active.',
+            'After you ask us to delete your account, we complete deletion within 7 days of a verified request (see Account Deletion below).',
+            'Safety reports, moderation decisions, appeals and admin audit logs: kept for up to 3 years after the matter is closed, or longer where the law requires or a dispute or investigation is still open.',
+            'A minimal record that a deletion was completed, and a lock that stops the same account identifiers from being reused: kept for up to 3 years.',
+            'Operational server logs: kept by our hosting provider for a limited period (about 30 days by default).',
+            'Our service providers may keep deleted data in their own systems for a limited period under their retention rules.',
+          ]}
+        />
+      </PolicySection>
+
       <PolicySection title="Service Providers">
         <PolicyList
           items={[
             'Firebase / Google Cloud for authentication (Firebase Authentication), database, app infrastructure, and related backend services.',
             'Google Sign-In, if you choose to sign in with Google.',
-            'Vercel for web hosting and delivery.',
-            'Cloudinary for profile photo uploads and image delivery where used by the web or app experience.',
+            'Google Cloud Run (Mumbai, India) and Vercel for web and API hosting and delivery.',
+            'Cloudinary for profile photo uploads and image delivery. Photos may be processed or stored outside India.',
           ]}
         />
       </PolicySection>
@@ -79,6 +96,11 @@ export default function PrivacyPage() {
         <p>You can request deletion in the Android app (Profile → Account → Request account deletion) or by email. Details are on our <a className="font-semibold text-maroon hover:underline" href="/delete-account">account deletion page</a>.</p>
         <p>We complete deletion within 7 days of a verified request. Deletion removes your account and sign-in details (including a linked Google sign-in), mobile number, profile, photos, interests, matches and notifications. In conversations with other members, the text of your messages is erased and your name and identifiers are removed; the other member keeps their own messages, shown as a conversation with a deleted account.</p>
         <p>We keep safety reports, moderation records, appeals and admin audit logs where needed for safety, fraud and abuse prevention, dispute resolution or legal compliance, together with a minimal record that the deletion was completed. Content that was included in a safety report may be kept with that report.</p>
+      </PolicySection>
+
+      <PolicySection title="Grievance Officer">
+        <p>If you have a complaint about content, an account, a privacy matter or how we handled a request, contact our Grievance Officer: <strong>Sarath M</strong>, email <a className="font-semibold text-maroon hover:underline" href="mailto:hello@thenairroot.com">hello@thenairroot.com</a>.</p>
+        <p>We aim to acknowledge a complaint within 2 business days and to resolve it within 15 days, and we will tell you the outcome.</p>
       </PolicySection>
 
       <PolicySection title="Contact">

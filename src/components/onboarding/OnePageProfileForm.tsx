@@ -28,6 +28,7 @@ import {
   ageFromIso, compactProfileText, profileCompletion, validateProfile,
   type ProfileSectionId, type ProfileValidationError,
 } from '@/lib/onboarding/profileValidation';
+import { POLICY_VERSION } from '@/lib/policyLinks';
 import { ProfileCombobox } from './ProfileCombobox';
 import { ProfilePhotoManager } from './ProfilePhotoManager';
 
@@ -279,7 +280,7 @@ export function OnePageProfileForm() {
         const normalized = normalizeIndianPhone(setupPhone);
         Object.assign(fields, { phone: normalized.phone, phoneCountryCode: '+91', phoneVerified: false });
       }
-      if (setup.needsPolicy) Object.assign(fields, { policyAcceptedVersion: 1, policyAcceptedAt: Date.now() });
+      if (setup.needsPolicy) Object.assign(fields, { policyAcceptedVersion: POLICY_VERSION, policyAcceptedAt: Date.now() });
       await updateDoc(doc(db, 'users', uid), fields);
       setSetup(null);
     } catch (error) {
