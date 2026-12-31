@@ -42,12 +42,12 @@ d2_build() {
   echo "# record the digest:  $G artifacts docker images list $AR --project=$HOST --include-tags --format='value(version,tags)' | head -3"
 }
 
-d3_deploy() {  # DEPLOY_EXTRA="--no-traffic --tag=next" first; shift traffic only after d4 + the hosted acceptance suite pass on the tag URL
+d3_deploy() {  # PRIVATE by default (Invoker IAM check on; DEPLOY_ACCESS=--allow-unauthenticated only after acceptance is approved). DEPLOY_EXTRA="--no-traffic --tag=next" first; shift traffic only after d4 + the hosted acceptance suite pass on the tag URL
   budget_gate
   [ -n "$DIGEST" ] || { echo "export DIGEST=sha256:... (from d2) first"; return 1; }
   local origin="https://$SERVICE-$HOST_NUMBER.$REGION.run.app"
   run $G run deploy "$SERVICE" --project="$HOST" --region="$REGION" --image="$AR@$DIGEST" \
-    --service-account="$RUNTIME_SA" --allow-unauthenticated --ingress=all \
+    --service-account="$RUNTIME_SA" ${DEPLOY_ACCESS:---no-allow-unauthenticated} --ingress=all \
     --min-instances=0 --max-instances=1 --concurrency=10 --cpu=1 --memory=1Gi --timeout=30 --cpu-throttling --no-cpu-boost \
     --labels=env=production,app=nairoot-web ${DEPLOY_EXTRA:-} \
     --set-env-vars="FIREBASE_ADMIN_PROJECT_ID=nairoot-app,CLOUDINARY_CLOUD_NAME=$CLOUD_NAME,MEMBER_PHOTO_DELIVERY_ORIGIN=$origin,RATE_LIMIT_TRUSTED_PROXY_HOPS=1,$(sed -n 's/^\(NEXT_PUBLIC_FIREBASE_[A-Z_]*=.*\)$/\1/p' <("$HERE/public-build-values-production.sh") | paste -sd, -)" \
@@ -55,9 +55,12 @@ d3_deploy() {  # DEPLOY_EXTRA="--no-traffic --tag=next" first; shift traffic onl
   echo "# NOTE: no FIREBASE_ADMIN_PRIVATE_KEY/CLIENT_EMAIL here: the server refuses keys on Cloud Run and uses the attached service account."
 }
 
-d4_verify() {  # READ-ONLY
-  $G run services describe "$SERVICE" --project="$HOST" --region="$REGION" --format='yaml(status.url,spec.template.metadata.annotations,spec.template.spec.containerConcurrency,spec.template.spec.serviceAccountName)'
-  curl -sS -o /dev/null -w 'health status=%{http_code} total=%{time_total}s\n' "$($G run services describe "$SERVICE" --project="$HOST" --region="$REGION" --format='value(status.url)')/api/health"
+d4_verify() {  # READ-ONLY (plus two GETs of /api/health: one anonymous, one with the owner's identity token)
+  $G run services describe "$SERVICE" --project="$HOST" --region="$REGION" --format='yaml(status.url,status.latestReadyRevisionName,spec.template.metadata.annotations,spec.template.spec.containerConcurrency,spec.template.spec.serviceAccountName)'
+  local url; url="$($G run services describe "$SERVICE" --project="$HOST" --region="$REGION" --format='value(status.url)')"
+  curl -sS -o /dev/null -w 'anonymous health status=%{http_code} (expect 403 while private)\n' "$url/api/health"
+  curl -sS -o /dev/null -w 'authenticated health status=%{http_code} total=%{time_total}s (expect 200)\n' -H "Authorization: Bearer $($G auth print-identity-token --audiences="$url" 2>/dev/null || $G auth print-identity-token)" "$url/api/health"
+  echo "invoker bindings:"; $G run services get-iam-policy "$SERVICE" --project="$HOST" --region="$REGION" --format='value(bindings.role,bindings.members)'
   for p in nairoot-app nairroot-staging; do printf '%s billingEnabled=' "$p"; $G billing projects describe "$p" --format='value(billingEnabled)'; done
 }
 
