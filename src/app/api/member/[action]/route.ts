@@ -3,6 +3,7 @@ import {
   acceptIntroduction, completeAdultProfile, createIntroduction, declineIntroduction, discoverMembers, documentId, MemberError, markChatRead, ownerPhotoGrant, readProfile, readProfiles, reportMember, requestAccountDeletion, requireMemberSession, sendMessage, updateContactPhone,
 } from '@/lib/server/memberSafety';
 import { uploadPhoto } from '@/lib/server/memberPhoto';
+import { recordAppVersion } from '@/lib/server/appVersion';
 import { readLimitedBody } from '@/lib/server/readLimitedBody';
 import { clientAddress, rateLimitConfig, sharedBuckets, tooManyRequests } from '@/lib/server/rateLimit';
 
@@ -43,6 +44,7 @@ export async function POST(request: Request, context: RouteContext<'/api/member/
     const db = adminFirestore();
     // Discover, profile and batch reads fold the same session check into their own transaction (fewer reads).
     if (!['discover', 'profile', 'profiles'].includes(action)) await requireMemberSession(db, uid, decoded.auth_time, action === 'delete-account');
+    if (!['discover', 'profile', 'profiles'].includes(action)) await recordAppVersion(db, uid, request.headers.get('x-nairroot-app'));
     if (action === 'photo') return reply(await uploadPhoto(db, uid, request));
     if (!['discover', 'profile', 'profiles', 'introduce', 'accept', 'decline', 'message', 'read', 'adult-profile', 'report', 'owner-photo', 'contact', 'delete-account'].includes(action)) {
       return reply({ error: 'Unknown operation.' }, 404);
@@ -57,9 +59,9 @@ export async function POST(request: Request, context: RouteContext<'/api/member/
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       throw new MemberError(400, 'Invalid request.');
     }
-    if (action === 'discover') return reply(await discoverMembers(db, uid, input.cursor, input.size === 24 ? 24 : 20, decoded.auth_time));
-    if (action === 'profiles') return reply(await readProfiles(db, uid, input.uids, decoded.auth_time));
-    if (action === 'profile') return reply(await readProfile(db, uid, documentId(input.uid), decoded.auth_time));
+    if (action === 'discover') { const result = await discoverMembers(db, uid, input.cursor, input.size === 24 ? 24 : 20, decoded.auth_time); await recordAppVersion(db, uid, request.headers.get('x-nairroot-app')); return reply(result); }
+    if (action === 'profiles') { const result = await readProfiles(db, uid, input.uids, decoded.auth_time); await recordAppVersion(db, uid, request.headers.get('x-nairroot-app')); return reply(result); }
+    if (action === 'profile') { const result = await readProfile(db, uid, documentId(input.uid), decoded.auth_time); await recordAppVersion(db, uid, request.headers.get('x-nairroot-app')); return reply(result); }
     if (action === 'owner-photo') return reply(await ownerPhotoGrant(db, uid, input.photo));
     if (action === 'adult-profile') return reply(await completeAdultProfile(db, uid, input.dob));
     if (action === 'report') return reply(await reportMember(db, uid, documentId(input.uid), input.note));
