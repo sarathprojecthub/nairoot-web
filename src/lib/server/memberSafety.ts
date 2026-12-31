@@ -1,3 +1,4 @@
+import { meetsMarriageAge, minimumMarriageAge } from './eligibility';
 import { memberMediaRoot, stagingMediaEnabled } from './mediaNamespace';
 import { authenticatedPhotoPath, photoGrantUrl, type PhotoVariant, type RestrictedPhotoGrant } from './restrictedPhotoToken';
 import { isMemberMessage, messagePolicy, withinWindow } from './messagePolicy';
@@ -52,8 +53,7 @@ function profileAllowed(data: DocumentData | undefined): data is DocumentData {
 
 function adultProfile(data: DocumentData | undefined): data is DocumentData {
   if (!profileAllowed(data)) return false;
-  const age = profileAge(data.dob, 0);
-  return age >= 18 && age <= 120;
+  return meetsMarriageAge(data.gender, profileAge(data.dob, 0));
 }
 
 function accountComplete(data: DocumentData | undefined): boolean {
@@ -329,6 +329,9 @@ export async function completeAdultProfile(db: Firestore, uid: string, dob: unkn
     const user = db.doc(`users/${uid}`);
     const [current, account] = await tx.getAll(profile, user);
     if (!current.exists || !accountAllowed(account.data())) throw new MemberError(404, 'Profile unavailable.');
+    if (!meetsMarriageAge(current.get('gender') ?? account.get('gender'), age)) {
+      throw new MemberError(400, `You must be at least ${minimumMarriageAge(current.get('gender') ?? account.get('gender'))} (the minimum legal age to marry) to use Nair Root.`);
+    }
     const previous = current.get('dob');
     if (previous === dob) return { dob, age };
     if (previous) throw new MemberError(409, 'Contact support to correct an existing date of birth.');
