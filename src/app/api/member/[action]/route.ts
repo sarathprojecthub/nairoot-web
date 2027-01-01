@@ -1,6 +1,6 @@
 import { adminAuth, adminFirestore } from '@/lib/server/firebaseAdmin';
 import {
-  acceptIntroduction, completeAdultProfile, createIntroduction, declineIntroduction, discoverMembers, documentId, MemberError, markChatRead, ownerPhotoGrant, readProfile, readProfiles, reportMember, requestAccountDeletion, requireMemberSession, sendMessage, updateContactPhone,
+  acceptIntroduction, completeAdultProfile, createIntroduction, declineIntroduction, discoverMembers, documentId, MemberError, markChatRead, ownerPhotoGrant, readProfile, readProfiles, reportMember, requestMemberData, requestAccountDeletion, requireMemberSession, sendMessage, updateContactPhone,
 } from '@/lib/server/memberSafety';
 import { uploadPhoto } from '@/lib/server/memberPhoto';
 import { recordAppVersion } from '@/lib/server/appVersion';
@@ -46,7 +46,7 @@ export async function POST(request: Request, context: RouteContext<'/api/member/
     if (!['discover', 'profile', 'profiles'].includes(action)) await requireMemberSession(db, uid, decoded.auth_time, action === 'delete-account');
     if (!['discover', 'profile', 'profiles'].includes(action)) await recordAppVersion(db, uid, request.headers.get('x-nairroot-app'));
     if (action === 'photo') return reply(await uploadPhoto(db, uid, request));
-    if (!['discover', 'profile', 'profiles', 'introduce', 'accept', 'decline', 'message', 'read', 'adult-profile', 'report', 'owner-photo', 'contact', 'delete-account'].includes(action)) {
+    if (!['discover', 'profile', 'profiles', 'introduce', 'accept', 'decline', 'message', 'read', 'adult-profile', 'report', 'data-request', 'owner-photo', 'contact', 'delete-account'].includes(action)) {
       return reply({ error: 'Unknown operation.' }, 404);
     }
     const bytes = await readLimitedBody(request, 8192);
@@ -65,6 +65,7 @@ export async function POST(request: Request, context: RouteContext<'/api/member/
     if (action === 'owner-photo') return reply(await ownerPhotoGrant(db, uid, input.photo));
     if (action === 'adult-profile') return reply(await completeAdultProfile(db, uid, input.dob));
     if (action === 'report') return reply(await reportMember(db, uid, documentId(input.uid), input.note, input.category));
+    if (action === 'data-request') return reply(await requestMemberData(db, uid, decoded.email ?? '', input.type, input.note));
     if (action === 'contact') return reply(await updateContactPhone(db, uid, input.phone));
     if (action === 'delete-account') return reply(await requestAccountDeletion(db, uid, decoded.email ?? '', input.note));
     if (action === 'read') return reply(await markChatRead(db, uid, documentId(input.convId), documentId(input.messageId)));

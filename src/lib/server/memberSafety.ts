@@ -661,6 +661,30 @@ export async function reportMember(db: Firestore, uid: string, target: string, n
   });
 }
 
+const DATA_REQUEST_TYPES = ['access', 'correction'] as const;
+
+/** DPDP data-principal requests (copy of my data / correction). Manual fulfilment within 30 days; one open request per type. */
+export async function requestMemberData(db: Firestore, uid: string, email: string, type: unknown, note: unknown) {
+  if (typeof type !== 'string' || !(DATA_REQUEST_TYPES as readonly string[]).includes(type)) throw new MemberError(400, 'Choose a valid request type.');
+  if (note !== undefined && (typeof note !== 'string' || note.length > 500)) throw new MemberError(400, 'Note is too long.');
+  const result = await db.runTransaction(async tx => {
+    const now = Date.now();
+    const ref = db.doc(`dataRequests/${uid}_${type}`);
+    const [account, previous] = await tx.getAll(db.doc(`users/${uid}`), ref);
+    if (!accountAllowed(account.data())) throw new MemberError(404, 'Request unavailable.');
+    if (previous.exists && previous.get('status') === 'open') return { id: ref.id, created: false };
+    const charge = await quota(db, tx, uid, 'dataRequests', 3, now);
+    charge();
+    tx.set(ref, {
+      uid, email, type, note: typeof note === 'string' ? note.trim() : '', status: 'open', createdAt: now,
+      dueBy: now + 30 * DAY, requestCount: (previous.get('requestCount') ?? 0) + 1,
+    });
+    return { id: ref.id, created: true };
+  });
+  if (result.created) console.error(JSON.stringify({ severity: 'ALERT', event: 'data_request', requestId: result.id, type }));
+  return { id: result.id };
+}
+
 export async function reservePhotoUpload(db: Firestore, uid: string) {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) throw new MemberError(403, 'Photo uploads are restricted.');
   return db.runTransaction(async tx => {

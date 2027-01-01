@@ -36,7 +36,7 @@ a2_policy() {  # CHANNEL=projects/<host>/notificationChannels/<id> from a1
   "conditions": [{
     "displayName": "urgent_report log line",
     "conditionMatchedLog": {
-      "filter": "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"nairoot-web\" AND jsonPayload.event=\"urgent_report\""
+      "filter": "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"nairoot-web\" AND (jsonPayload.event=\"urgent_report\" OR jsonPayload.event=\"data_request\")"
     }
   }],
   "alertStrategy": { "notificationRateLimit": { "period": "300s" }, "autoClose": "604800s" },

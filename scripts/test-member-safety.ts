@@ -5,7 +5,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import sharp from 'sharp';
 import {
   acceptIntroduction, authorizeRestrictedPhoto, createIntroduction, discoverMembers, declineIntroduction, markChatRead, MemberError, profileAge, readProfile, readProfiles,
-  completeAdultProfile, reportMember, requestAccountDeletion, requireMemberSession, reservePhotoUpload, sendMessage, updateContactPhone,
+  completeAdultProfile, reportMember, requestMemberData, requestAccountDeletion, requireMemberSession, reservePhotoUpload, sendMessage, updateContactPhone,
 } from '../src/lib/server/memberSafety';
 import { uploadPhoto } from '../src/lib/server/memberPhoto';
 
@@ -491,5 +491,23 @@ test('urgent reports temporarily hide the reported profile with audit evidence a
   const third = await reportMember(db, 'urg-reporter', 'urg-target-3', undefined, 'threat_or_extortion').catch(e => e);
   assert.ok(third instanceof MemberError && third.status === 429, 'daily urgent-report quota (3) stops the fourth report');
   assert.equal((await db.doc('profiles/urg-target-3').get()).get('isVisible'), true);
+});
+
+test('data requests are member-scoped, idempotent while open, limited and never change member data', async () => {
+  await member('dpdp-member');
+  await assert.rejects(requestMemberData(db, 'dpdp-member', 'a@example.test', 'erase-everything', undefined), rejectsWith(400));
+  await assert.rejects(requestMemberData(db, 'dpdp-member', 'a@example.test', 'access', 'x'.repeat(501)), rejectsWith(400));
+  await assert.rejects(requestMemberData(db, 'ghost', 'a@example.test', 'access', undefined), rejectsWith(404));
+  const first = await requestMemberData(db, 'dpdp-member', 'a@example.test', 'access', 'please');
+  const second = await requestMemberData(db, 'dpdp-member', 'a@example.test', 'access', 'again');
+  assert.equal(second.id, first.id);
+  const doc = (await db.doc(`dataRequests/${first.id}`).get()).data()!;
+  assert.equal(doc.uid, 'dpdp-member');
+  assert.equal(doc.status, 'open');
+  assert.equal(doc.note, 'please');
+  assert.equal(doc.dueBy - doc.createdAt, 30 * 86_400_000);
+  const correction = await requestMemberData(db, 'dpdp-member', 'a@example.test', 'correction', undefined);
+  assert.notEqual(correction.id, first.id);
+  assert.equal((await db.doc('profiles/dpdp-member').get()).get('name'), 'dpdp-member');
 });
 
