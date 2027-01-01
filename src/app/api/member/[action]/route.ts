@@ -3,6 +3,7 @@ import {
   acceptIntroduction, completeAdultProfile, createIntroduction, declineIntroduction, discoverMembers, documentId, MemberError, markChatRead, ownerPhotoGrant, readProfile, readProfiles, reportMember, requestMemberData, requestAccountDeletion, requireMemberSession, sendMessage, updateContactPhone,
 } from '@/lib/server/memberSafety';
 import { uploadPhoto } from '@/lib/server/memberPhoto';
+import { testWindowAllows } from '@/lib/server/testWindow';
 import { recordAppVersion } from '@/lib/server/appVersion';
 import { readLimitedBody } from '@/lib/server/readLimitedBody';
 import { clientAddress, rateLimitConfig, sharedBuckets, tooManyRequests } from '@/lib/server/rateLimit';
@@ -33,6 +34,7 @@ export async function POST(request: Request, context: RouteContext<'/api/member/
       if (limits.enabled) sharedBuckets.charge(address, limits.ip, limits.authFailureCost);
       return reply({ error: 'Authentication required.' }, 401);
     }
+    if (!testWindowAllows(decoded)) return reply({ error: 'This service is in a private testing window.' }, 403);
     const uid = documentId(decoded.uid);
     const { action } = await context.params;
     if (limits.enabled) {
