@@ -449,3 +449,47 @@ test('an upload settling after the deletion lock never writes an owner photo rec
   assert.equal((await pending.get()).size, 0);
   assert.equal((await db.collection(`users/${uid}/photoReceipts`).get()).size, 0);
 });
+
+test('urgent reports temporarily hide the reported profile with audit evidence and stop false-report abuse', async () => {
+  await Promise.all([
+    member('urg-reporter', 'female'), member('urg-target', 'male', { photos: [primary] }), member('urg-target-2', 'male'), member('urg-target-3', 'male'),
+    member('urg-admin', 'male'), member('urg-bystander', 'female'),
+  ]);
+  await db.doc('admins/urg-admin').set({ active: true, role: 'super_admin' });
+  await assert.rejects(reportMember(db, 'urg-reporter', 'urg-target', 'x', 'not_a_category'), rejectsWith(400));
+  await assert.rejects(reportMember(db, 'urg-reporter', 'urg-reporter', undefined, 'impersonation'), rejectsWith(400));
+  // Non-urgent reports never restrict.
+  await reportMember(db, 'urg-reporter', 'urg-target', 'ordinary concern');
+  assert.equal((await db.doc('profiles/urg-target').get()).get('moderationStatus'), undefined);
+  // Urgent report: temporary restriction, evidence, audit, and the member can no longer be reached.
+  const first = await reportMember(db, 'urg-reporter', 'urg-target', undefined, 'intimate_image');
+  const again = await reportMember(db, 'urg-reporter', 'urg-target', undefined, 'intimate_image');
+  assert.equal(again.id, first.id);
+  const profile = (await db.doc('profiles/urg-target').get()).data()!;
+  assert.equal(profile.isVisible, false);
+  assert.equal(profile.moderationStatus, 'hidden');
+  assert.equal(profile.restriction.kind, 'urgent_report');
+  const report = (await db.doc(`reports/${first.id}`).get()).data()!;
+  assert.equal(report.urgent, true);
+  assert.equal(report.restrictionState, 'active');
+  assert.deepEqual(report.evidence.photos, [primary]);
+  const audits = await db.collection('adminAuditLogs').where('reportId', '==', first.id).get();
+  assert.equal(audits.size, 1);
+  assert.equal(audits.docs[0].get('action'), 'URGENT_REPORT_RESTRICT');
+  await assert.rejects(readProfile(db, 'urg-bystander', 'urg-target', authTime), rejectsWith(404));
+  // Nothing permanent: no suspension, ban or deletion fields were written to the account.
+  const account = (await db.doc('users/urg-target').get()).data()!;
+  assert.equal(account.suspended, undefined);
+  assert.equal(account.banned, undefined);
+  assert.equal(account.accountStatus, undefined);
+  // An administrator is never auto-restricted; the report is queued with the reason.
+  const adminReport = await reportMember(db, 'urg-reporter', 'urg-admin', undefined, 'impersonation');
+  assert.equal((await db.doc('profiles/urg-admin').get()).get('isVisible'), true);
+  assert.deepEqual((await db.doc(`reports/${adminReport.id}`).get()).get('guard'), ['target is an administrator']);
+  // The per-reporter restriction cap (2 per 7 days) queues further reports for human review instead of hiding.
+  await reportMember(db, 'urg-reporter', 'urg-target-2', undefined, 'minor');
+  const third = await reportMember(db, 'urg-reporter', 'urg-target-3', undefined, 'threat_or_extortion').catch(e => e);
+  assert.ok(third instanceof MemberError && third.status === 429, 'daily urgent-report quota (3) stops the fourth report');
+  assert.equal((await db.doc('profiles/urg-target-3').get()).get('isVisible'), true);
+});
+

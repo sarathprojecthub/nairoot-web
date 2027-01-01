@@ -1,4 +1,5 @@
 import { meetsMarriageAge, minimumMarriageAge } from './eligibility';
+import { decideRestriction, isUrgentCategory, URGENT_CATEGORIES, URGENT_LIMITS } from './urgentReportPolicy';
 import { memberMediaRoot, stagingMediaEnabled } from './mediaNamespace';
 import { authenticatedPhotoPath, photoGrantUrl, type PhotoVariant, type RestrictedPhotoGrant } from './restrictedPhotoToken';
 import { isMemberMessage, messagePolicy, withinWindow } from './messagePolicy';
@@ -582,7 +583,66 @@ export async function discoverMembers(db: Firestore, uid: string, cursor: unknow
   }, { readOnly: true });
 }
 
-export async function reportMember(db: Firestore, uid: string, target: string, note: unknown) {
+async function urgentReport(db: Firestore, uid: string, target: string, note: unknown, category: keyof typeof URGENT_CATEGORIES) {
+  const text = typeof note === 'string' && note.trim() ? note.trim() : URGENT_CATEGORIES[category];
+  if (uid === target || text.length > 1000) throw new MemberError(400, 'Describe your concern in up to 1,000 characters.');
+  const visibleProfiles = (await db.collection('profiles').where('isVisible', '==', true).count().get()).data().count;
+  const result = await db.runTransaction(async tx => {
+    const now = Date.now();
+    const pairId = createHash('sha256').update(JSON.stringify([uid, target])).digest('hex');
+    const ref = db.doc(`reports/urgent_${category}_${pairId}`);
+    const profileRef = db.doc(`profiles/${target}`);
+    const [reporter, peer, profile, admin, previous] = await tx.getAll(
+      db.doc(`users/${uid}`), db.doc(`users/${target}`), profileRef, db.doc(`admins/${target}`), ref,
+    );
+    const [history, active] = await Promise.all([
+      tx.get(db.collection('reports').where('reporterId', '==', uid)),
+      tx.get(db.collection('reports').where('restrictionState', '==', 'active')),
+    ]);
+    if (!accountAllowed(reporter.data()) || !peer.exists) throw new MemberError(404, 'Report unavailable.');
+    if (previous.exists) return { id: ref.id, restricted: false, repeat: true, category };
+    const charge = await quota(db, tx, uid, 'urgentReports', URGENT_LIMITS.reportsPerDay, now);
+    const mine = history.docs.map(d => d.data());
+    const decision = decideRestriction({
+      reporter: {
+        restrictionsLast7d: mine.filter(r => r.autoRestricted === true && typeof r.createdAt === 'number' && r.createdAt > now - 7 * DAY).length,
+        dismissedStrikes: mine.filter(r => r.urgentOutcome === 'dismissed').length,
+      },
+      target: { exists: profile.exists, isAdmin: admin.exists, alreadyHidden: profile.get('moderationStatus') === 'hidden' || profile.get('isVisible') === false },
+      activeAutoRestrictions: active.size,
+      visibleProfiles,
+    });
+    charge();
+    tx.create(ref, {
+      reporterId: uid, reportedUid: target, reason: category, reasonLabel: URGENT_CATEGORIES[category], additionalContext: text,
+      alsoBlocked: false, status: 'pending', createdAt: now, urgent: true, category,
+      autoRestricted: decision.restrict, restrictionState: decision.restrict ? 'active' : 'not_applied', guard: decision.reasons,
+      evidence: { photos: Array.isArray(profile.get('photos')) ? profile.get('photos').slice(0, 6) : [], profileUpdatedAt: profile.get('updatedAt') ?? null },
+    });
+    if (decision.restrict) {
+      tx.update(profileRef, {
+        isVisible: false, moderationStatus: 'hidden', updatedAt: now,
+        restriction: { kind: 'urgent_report', reportId: ref.id, category, at: now },
+      });
+    }
+    tx.create(db.collection('adminAuditLogs').doc(), {
+      action: decision.restrict ? 'URGENT_REPORT_RESTRICT' : 'URGENT_REPORT_QUEUED', actor: 'system', targetUid: target, reporterId: uid,
+      reportId: ref.id, category, guard: decision.reasons, source: 'member_api_urgent_report', createdAt: FieldValue.serverTimestamp(),
+    });
+    return { id: ref.id, restricted: decision.restrict, repeat: false, category };
+  });
+  if (!result.repeat) {
+    // Structured line picked up by a Cloud Logging alert (administrator notification). No report text or names are logged.
+    console.error(JSON.stringify({ severity: 'ALERT', event: 'urgent_report', reportId: result.id, category: result.category, restricted: result.restricted }));
+  }
+  return { id: result.id };
+}
+
+export async function reportMember(db: Firestore, uid: string, target: string, note: unknown, category?: unknown) {
+  if (category !== undefined) {
+    if (!isUrgentCategory(category)) throw new MemberError(400, 'Choose a valid report category.');
+    return urgentReport(db, uid, target, note, category);
+  }
   if (uid === target || typeof note !== 'string' || !note.trim() || note.length > 1000) {
     throw new MemberError(400, 'Describe your concern in up to 1,000 characters.');
   }

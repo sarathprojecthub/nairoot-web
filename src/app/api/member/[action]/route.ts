@@ -64,7 +64,7 @@ export async function POST(request: Request, context: RouteContext<'/api/member/
     if (action === 'profile') { const result = await readProfile(db, uid, documentId(input.uid), decoded.auth_time); await recordAppVersion(db, uid, request.headers.get('x-nairroot-app')); return reply(result); }
     if (action === 'owner-photo') return reply(await ownerPhotoGrant(db, uid, input.photo));
     if (action === 'adult-profile') return reply(await completeAdultProfile(db, uid, input.dob));
-    if (action === 'report') return reply(await reportMember(db, uid, documentId(input.uid), input.note));
+    if (action === 'report') return reply(await reportMember(db, uid, documentId(input.uid), input.note, input.category));
     if (action === 'contact') return reply(await updateContactPhone(db, uid, input.phone));
     if (action === 'delete-account') return reply(await requestAccountDeletion(db, uid, decoded.email ?? '', input.note));
     if (action === 'read') return reply(await markChatRead(db, uid, documentId(input.convId), documentId(input.messageId)));

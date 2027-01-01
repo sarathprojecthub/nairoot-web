@@ -27,6 +27,8 @@ export async function POST(request: Request, context: { params: Promise<{ uid: s
   }
   const action = body?.action;
   const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+  // Optional review outcome for urgent reports when restoring: 'dismissed' (false report, counts as a strike) or 'upheld'.
+  const outcome = ['upheld', 'dismissed'].includes(body?.outcome) ? body.outcome as 'upheld' | 'dismissed' : null;
   if (!['suspend', 'restore', 'hide', 'unhide', 'review'].includes(action) || !reason || reason.length > 500) {
     return reply('Choose an action and enter a reason up to 500 characters.', 400);
   }
@@ -63,6 +65,7 @@ export async function POST(request: Request, context: { params: Promise<{ uid: s
           moderationStatus: action === 'hide' ? 'hidden' : action === 'unhide' ? 'visible' : 'under_review',
           updatedAt: Date.now(),
           ...(action === 'review' ? {} : { isVisible: action === 'unhide' }),
+          ...(action === 'unhide' ? { restriction: FieldValue.delete() } : {}),
         });
       }
 
@@ -73,6 +76,16 @@ export async function POST(request: Request, context: { params: Promise<{ uid: s
       return 200;
     });
     if (status !== 200) return reply('You cannot apply this action to this account.', status);
+    if (action === 'unhide') {
+      // Close the temporary urgent-report restriction(s) on this member and record the reviewer's outcome (best effort; the restore already succeeded).
+      const open = await db.collection('reports').where('reportedUid', '==', uid).get().catch(() => null);
+      const batch = db.batch();
+      for (const doc of open?.docs ?? []) {
+        if (doc.get('restrictionState') !== 'active') continue;
+        batch.update(doc.ref, { restrictionState: 'restored', reviewedAt: Date.now(), reviewedBy: actor.uid, status: 'reviewed', ...(outcome ? { urgentOutcome: outcome } : {}) });
+      }
+      await batch.commit().catch(() => console.error('Urgent report closure failed'));
+    }
     if (action === 'suspend') {
       // The account gate and auth-time floor already reject old sessions across both clients.
       // Do not automatically re-enable disabled Firebase Auth accounts on restore.
