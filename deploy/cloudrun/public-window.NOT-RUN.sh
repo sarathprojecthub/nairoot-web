@@ -2,13 +2,17 @@
 # TIME-LIMITED public device-testing window for the production Cloud Run service, with an emergency shutdown. NOT RUN.
 # Each step only PRINTS its commands unless RUN=1. Opening needs the owner's explicit approval at that moment.
 #
-# How the window protects genuine members:
-#  * the revision under test carries TEST_WINDOW_EMAILS: only those verified addresses pass the member API (everyone else gets 403 after token
-#    verification and before any data access); set it when deploying the window revision (w0_deploy_note), never commit the list;
-#  * the grant to allUsers EXPIRES by itself (IAM condition request.time < expiry), and w2_close removes it early;
-#  * emergency stop = ingress=internal (measured ~4 s) and then binding removal; the service keeps min 0 / max 1 instances and the Rs 100 caps.
-# Devices use the tagged URL of the revision under test (TAG), not the service URL that serves the old revision.
-#   TAG=rc2 MINUTES=60 ./public-window.NOT-RUN.sh w1_open
+# How the window protects genuine members (and why the service-level grant is safe):
+#  * Cloud Run IAM is per SERVICE: an allUsers grant makes EVERY URL public at once - the default service URLs (both forms), every tag URL -
+#    and each URL serves whatever revision it points at. So before any grant, w1_open REFUSES unless every revision that can receive a
+#    request (any traffic percentage or any tag) (a) carries a non-empty TEST_WINDOW_EMAILS, (b) runs an approved image digest that contains
+#    the allowlist check (WIN_DIGESTS), (c) is not a "latest revision" route, and the service has IAM checking enabled;
+#  * the tester list lives only in the revision environment (never committed, never printed);
+#  * the grant EXPIRES by itself (IAM condition) and w1_open checks the condition attached, else closes at once; w2_close removes it early;
+#  * emergency stop = ingress=internal (measured ~3-4 s) then binding removal.
+# Order: w0_deploy_note (new revision, no traffic) -> w0b_route (tag + 100% traffic to it, still private) -> w3_verify (read-only)
+#        -> w1_open (needs approval at that moment) -> device tests -> w2_close.
+#   WIN_REV=nairoot-web-0000N-xxx WIN_DIGESTS=sha256:... TAG=rc2 MINUTES=60 ./public-window.NOT-RUN.sh w0b_route w3_verify w1_open
 set -euo pipefail
 G="${GCLOUD:-$HOME/google-cloud-sdk/bin/gcloud}"
 HOST=nairoot-host-prod; HOST_NUM=223850111959; REGION=asia-south1; SERVICE=nairoot-web
@@ -17,22 +21,82 @@ run() { echo "+ $*"; [ "${RUN:-0}" = 1 ] && "$@" || true; }
 guard() { [ "$($G projects describe "$HOST" --format='value(projectNumber)')" = "$HOST_NUM" ] || { echo "refusing: $HOST is not $HOST_NUM"; exit 1; }; }
 tagurl() { $G run services describe "$SERVICE" --project="$HOST" --region="$REGION" --format=json | python3 -c "import json,sys;t=[x for x in json.load(sys.stdin)['status']['traffic'] if x.get('tag')=='$TAG'];print(t[0]['url'] if t else '')"; }
 
+# Every revision that can receive a request, and whether each one enforces the tester list. Read-only. Prints no tester address.
+assert_restricted() {
+  local json; json="$($G run services describe "$SERVICE" --project="$HOST" --region="$REGION" --format=json)"
+  local revs; revs="$(printf '%s' "$json" | python3 -c "
+import json,sys
+d=json.load(sys.stdin); a=d['metadata'].get('annotations',{}); bad=[]
+if str(a.get('run.googleapis.com/invoker-iam-disabled','false')).lower()=='true': bad.append('IAM check is disabled on the service')
+names=[]
+for t in d['status'].get('traffic',[]):
+    if t.get('latestRevision'): bad.append('a traffic entry follows the latest revision (a new deploy would go live unchecked)')
+    if (t.get('percent') or 0)>0 or t.get('tag'): names.append(t.get('revisionName') or '')
+print('BAD|'+'; '.join(bad) if bad else 'OK|'+' '.join(sorted(set(n for n in names if n))))")"
+  [ "${revs%%|*}" = OK ] || { echo "REFUSING: ${revs#BAD|}"; return 1; }
+  revs="${revs#OK|}"; [ -n "$revs" ] || { echo "REFUSING: no serving revision found"; return 1; }
+  [ -n "${WIN_DIGESTS:-}" ] || { echo "REFUSING: set WIN_DIGESTS=sha256:<approved image digest>[,<digest>...] (the build that contains the tester check)"; return 1; }
+  local r ok=1
+  for r in $revs; do
+    local res; res="$($G run revisions describe "$r" --project="$HOST" --region="$REGION" --format=json | WIN_DIGESTS="$WIN_DIGESTS" python3 -c "
+import json,os,sys
+d=json.load(sys.stdin); c=d['spec']['containers'][0]
+env={e['name']:e.get('value','') for e in c.get('env',[])}
+dig=c['image'].split('@')[-1]
+why=[]
+if not env.get('TEST_WINDOW_EMAILS','').strip(): why.append('no TEST_WINDOW_EMAILS')
+if dig not in [x.strip() for x in os.environ['WIN_DIGESTS'].split(',') if x.strip()]: why.append('image digest not approved ('+dig[:19]+')')
+print('OK' if not why else 'NO: '+', '.join(why))")"
+    echo "  reachable revision $r -> $res"; [ "$res" = OK ] || ok=0
+  done
+  [ "$ok" = 1 ] || { echo "REFUSING: at least one reachable revision does not enforce the tester list. Fix with w0_deploy_note + w0b_route."; return 1; }
+  echo "  every reachable revision enforces the tester list and runs an approved image"
+}
+
+# Every URL the service answers on. Prints them; probes return only status codes.
+all_urls() {
+  local j; j="$($G run services describe "$SERVICE" --project="$HOST" --region="$REGION" --format=json)"
+  printf '%s' "$j" | python3 -c "
+import json,sys
+d=json.load(sys.stdin); u={d['status'].get('url','')}
+for t in d['status'].get('traffic',[]):
+    if t.get('url'): u.add(t['url'])
+u.add('https://$SERVICE-$HOST_NUM.$REGION.run.app')
+print('\n'.join(sorted(x for x in u if x)))"
+}
+
 w0_deploy_note() {
   cat <<TXT
-# Deploy the window revision first (private, no traffic), with the tester list in its environment only:
-#   DIGEST=sha256:... DEPLOY_EXTRA="--no-traffic --tag=$TAG --update-env-vars=TEST_WINDOW_EMAILS=tester1@...,tester2@..." deploy-production.NOT-RUN.sh d3_deploy
-# (d3_deploy uses --set-env-vars; add TEST_WINDOW_EMAILS to that list for the window revision.)
+# 1) Deploy the window revision (private, no traffic). The tester list goes into ITS environment only:
+#    DIGEST=sha256:... DEPLOY_EXTRA="--no-traffic --tag=win --set-env-vars=TEST_WINDOW_EMAILS=tester1@example,tester2@example" deploy-production.NOT-RUN.sh d3_deploy
+#    (d3_deploy's own --set-env-vars list must include the normal variables too: set TEST_WINDOW_EMAILS in that same list, do not add a second flag.)
+# 2) Note the new revision name, then run w0b_route with WIN_REV=<that name>.
+# Revisions created before this build (00001, 00002, 00003) have no TEST_WINDOW_EMAILS and must never be reachable while the grant exists.
 TXT
+}
+
+w0b_route() {   # still private: point the default URLs and the test tag at the restricted revision; drop every other tag
+  guard; [ -n "${WIN_REV:-}" ] || { echo "set WIN_REV=<restricted revision name>"; exit 1; }
+  run $G run services update-traffic "$SERVICE" --project="$HOST" --region="$REGION" --set-tags="$TAG=$WIN_REV"     # replaces ALL tags: rc1 is removed, $TAG now points at the restricted revision
+  run $G run services update-traffic "$SERVICE" --project="$HOST" --region="$REGION" --to-revisions="$WIN_REV=100"  # default URLs now serve it too
+  echo "# the test APK keeps working: its baked-in origin is the $TAG URL, which now serves the restricted revision"
 }
 
 w1_open() {
   guard; [[ "$MINUTES" =~ ^[0-9]+$ ]] && [ "$MINUTES" -ge 5 ] && [ "$MINUTES" -le 180 ] || { echo "MINUTES must be 5..180"; exit 1; }
   [ -n "$(tagurl)" ] || { echo "no revision tagged $TAG"; exit 1; }
+  assert_restricted || exit 1
   local expiry; expiry="$(python3 -c "import datetime;print((datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=$MINUTES)).strftime('%Y-%m-%dT%H:%M:%SZ'))")"
   echo "# window closes by itself at $expiry (IAM condition) and with w2_close"
   run $G run services add-iam-policy-binding "$SERVICE" --project="$HOST" --region="$REGION" --member=allUsers --role=roles/run.invoker \
     --condition="expression=request.time < timestamp('$expiry'),title=testwindow,description=time-limited device testing"
-  echo "# devices use: $(tagurl)"
+  if [ "${RUN:-0}" = 1 ]; then   # a grant without an expiry condition is not acceptable: close it at once
+    $G run services get-iam-policy "$SERVICE" --project="$HOST" --region="$REGION" --format=json | python3 -c "
+import json,sys
+b=[x for x in json.load(sys.stdin).get('bindings',[]) if 'allUsers' in x.get('members',[])]
+sys.exit(0 if b and all(x.get('condition',{}).get('expression') for x in b) else 1)" || { echo "binding has no expiry condition - closing"; w2_close; exit 1; }
+  fi
+  echo "# devices use: $(tagurl)   (any other URL of this service also serves the restricted revision)"
 }
 
 w2_close() {  # emergency stop AND normal close: fastest control first
@@ -43,11 +107,17 @@ w2_close() {  # emergency stop AND normal close: fastest control first
   echo "# ingress returns to 'all' only after the public binding is gone, so the service is private again"
 }
 
-w3_verify() {  # READ-ONLY
+w3_verify() {  # READ-ONLY (PROBE=1 additionally sends ONE request per URL with a non-listed account's ID token typed at a hidden prompt; expect 403)
   guard
   echo "invoker bindings: [$($G run services get-iam-policy "$SERVICE" --project="$HOST" --region="$REGION" --format='value(bindings.members)')]"
   echo "ingress: $($G run services describe "$SERVICE" --project="$HOST" --region="$REGION" --format='value(metadata.annotations."run.googleapis.com/ingress")')"
-  for u in "https://$SERVICE-$HOST_NUM.$REGION.run.app" "$(tagurl)"; do [ -n "$u" ] && echo "anonymous health $u -> $(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$u/api/health")"; done
+  assert_restricted || true
+  local tok=""; [ "${PROBE:-0}" = 1 ] && { read -rs -p "ID token of an account that is NOT on the tester list: " tok; echo; }
+  local u; for u in $(all_urls); do
+    echo "anonymous health $u -> $(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$u/api/health")  | anonymous API -> $(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST "$u/api/member/profile")"
+    [ -n "$tok" ] && echo "   non-listed account API -> $(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' -d '{}' "$u/api/member/profile") (expect 403)"
+  done
+  tok=""
 }
 
 w4_drill() {  # rehearse the emergency stop on the PRIVATE service (no public binding needed): internal blocks even the IAM-authenticated caller
@@ -60,5 +130,5 @@ w4_drill() {  # rehearse the emergency stop on the PRIVATE service (no public bi
   sleep 5; echo "after: authenticated health -> $(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -H "Authorization: Bearer $($G auth print-identity-token)" "$url/api/health") (expect 200)"
 }
 
-if [ "$#" -eq 0 ]; then echo "Steps: w0_deploy_note w1_open w2_close w3_verify w4_drill"; exit 0; fi
+if [ "$#" -eq 0 ]; then echo "Steps: w0_deploy_note w0b_route w1_open w2_close w3_verify w4_drill"; exit 0; fi
 for s in "$@"; do "$s"; done
