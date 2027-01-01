@@ -590,29 +590,39 @@ async function urgentReport(db: Firestore, uid: string, target: string, note: un
   const result = await db.runTransaction(async tx => {
     const now = Date.now();
     const pairId = createHash('sha256').update(JSON.stringify([uid, target])).digest('hex');
-    const ref = db.doc(`reports/urgent_${category}_${pairId}`);
+    const base = db.doc(`reports/urgent_${category}_${pairId}`);
     const profileRef = db.doc(`profiles/${target}`);
-    const [reporter, peer, profile, admin, previous] = await tx.getAll(
-      db.doc(`users/${uid}`), db.doc(`users/${target}`), profileRef, db.doc(`admins/${target}`), ref,
+    const quotaRef = db.doc(`users/${uid}/memberQuotas/urgentReports`);
+    const [reporter, peer, profile, admin, previous, quotaDoc] = await tx.getAll(
+      db.doc(`users/${uid}`), db.doc(`users/${target}`), profileRef, db.doc(`admins/${target}`), base, quotaRef,
     );
     const [history, active] = await Promise.all([
       tx.get(db.collection('reports').where('reporterId', '==', uid)),
       tx.get(db.collection('reports').where('restrictionState', '==', 'active')),
     ]);
     if (!accountAllowed(reporter.data()) || !peer.exists) throw new MemberError(404, 'Report unavailable.');
-    if (previous.exists) return { id: ref.id, restricted: false, repeat: true, category };
-    const charge = await quota(db, tx, uid, 'urgentReports', URGENT_LIMITS.reportsPerDay, now);
+    // A report that is still waiting for review is never duplicated (retries are idempotent); after review a new complaint is a new report.
+    if (previous.exists && previous.get('status') === 'pending') {
+      tx.update(base, { repeatCount: (previous.get('repeatCount') ?? 0) + 1, lastRepeatAt: now });
+      return { id: base.id, restricted: false, repeat: true, category };
+    }
+    const ref = previous.exists ? db.doc(`reports/urgent_${category}_${pairId}_${now}`) : base;
+    // The daily counter never blocks a genuine complaint: past the restricting limit the report is still stored and alerted, but queued for a human.
+    const windowOpen = quotaDoc.exists && now < (quotaDoc.get('startedAt') ?? 0) + DAY;
+    const reportsToday = windowOpen ? quotaDoc.get('count') ?? 0 : 0;
+    if (reportsToday >= URGENT_LIMITS.hardCapPerDay) throw new MemberError(429, 'Daily limit reached. Please email hello@thenairroot.com.');
     const mine = history.docs.map(d => d.data());
     const decision = decideRestriction({
       reporter: {
         restrictionsLast7d: mine.filter(r => r.autoRestricted === true && typeof r.createdAt === 'number' && r.createdAt > now - 7 * DAY).length,
         dismissedStrikes: mine.filter(r => r.urgentOutcome === 'dismissed').length,
+        reportsToday,
       },
       target: { exists: profile.exists, isAdmin: admin.exists, alreadyHidden: profile.get('moderationStatus') === 'hidden' || profile.get('isVisible') === false },
       activeAutoRestrictions: active.size,
       visibleProfiles,
     });
-    charge();
+    tx.set(quotaRef, { startedAt: windowOpen ? quotaDoc.get('startedAt') : now, count: reportsToday + 1 });
     tx.create(ref, {
       reporterId: uid, reportedUid: target, reason: category, reasonLabel: URGENT_CATEGORIES[category], additionalContext: text,
       alsoBlocked: false, status: 'pending', createdAt: now, urgent: true, category,
@@ -631,10 +641,8 @@ async function urgentReport(db: Firestore, uid: string, target: string, note: un
     });
     return { id: ref.id, restricted: decision.restrict, repeat: false, category };
   });
-  if (!result.repeat) {
-    // Structured line picked up by a Cloud Logging alert (administrator notification). No report text or names are logged.
-    console.error(JSON.stringify({ severity: 'ALERT', event: 'urgent_report', reportId: result.id, category: result.category, restricted: result.restricted }));
-  }
+  // Structured line picked up by a Cloud Logging alert (administrator notification). No report text or names are logged.
+  console.error(JSON.stringify({ severity: 'ALERT', event: result.repeat ? 'urgent_report_repeat' : 'urgent_report', reportId: result.id, category: result.category, restricted: result.restricted }));
   return { id: result.id };
 }
 

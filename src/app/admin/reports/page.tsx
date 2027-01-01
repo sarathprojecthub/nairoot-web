@@ -11,7 +11,7 @@ import {
   SearchBox,
   useFilteredDocs,
 } from '@/components/admin/AdminPrimitives';
-import { fetchCollectionDocs, readAdminEvidence, formatDate, formatValue, type AdminDoc } from '@/lib/admin';
+import { fetchCollectionDocs, readAdminEvidence, reviewUrgentReportAction, formatDate, formatValue, type AdminDoc } from '@/lib/admin';
 
 export default function AdminReportsPage() {
   return (
@@ -53,6 +53,7 @@ function Reports() {
               render: (doc) => (
                 <div className="space-y-2">
                   {typeof doc.data.conversationId === 'string' && <AdminLink href={`/admin/conversations/${doc.data.conversationId}`}>Conversation</AdminLink>}
+                  {doc.data.urgent === true && doc.data.status === 'pending' && <UrgentReview reportId={doc.id} restricted={doc.data.restrictionState === 'active'} onDone={() => setDocs(current => current.map(d => d.id === doc.id ? { ...d, data: { ...d.data, status: 'reviewed' } } : d))} />}
                   <CaseEvidence caseId={doc.id} />
                   <RawJson data={doc.data} />
                 </div>
@@ -63,6 +64,29 @@ function Reports() {
       )}
     </>
   );
+}
+
+function UrgentReview({ reportId, restricted, onDone }: { reportId: string; restricted: boolean; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  async function decide(decision: 'dismissed' | 'upheld') {
+    const note = window.prompt(decision === 'dismissed' ? 'Why is this report unfounded? (the profile is restored)' : 'Why is this report upheld? (the profile stays hidden)');
+    if (!note) return;
+    setBusy(true);
+    try {
+      const result = await reviewUrgentReportAction(reportId, decision, note);
+      window.alert(result.restored ? 'Report dismissed and the profile was restored.' : 'Review recorded.');
+      onDone();
+    } catch (failure) {
+      window.alert(failure instanceof Error ? failure.message : 'Could not record the review.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="flex flex-wrap gap-2">
+    <strong role="status">URGENT{restricted ? ' — profile temporarily hidden' : ' — queued for review'}</strong>
+    <button type="button" disabled={busy} onClick={() => void decide('dismissed')} className="admin-secondary">Dismiss (unfounded)</button>
+    <button type="button" disabled={busy} onClick={() => void decide('upheld')} className="admin-secondary">Uphold</button>
+  </div>;
 }
 
 function CaseEvidence({ caseId }: { caseId: string }) {

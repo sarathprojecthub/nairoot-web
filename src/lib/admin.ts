@@ -630,6 +630,21 @@ export async function applyMemberAdminAction(uid: string, action: 'hide' | 'unhi
   if (!response.ok) throw new Error(result.error ?? 'Could not apply this action.');
 }
 
+export async function reviewUrgentReportAction(reportId: string, decision: 'dismissed' | 'upheld', note: string) {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Sign in again to continue.');
+  const token = await actor.getIdToken();
+  if (auth.currentUser?.uid !== actor.uid) throw new Error('Sign in again to continue.');
+  const response = await fetch(`/api/admin/reports/${encodeURIComponent(reportId)}/review`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision, note }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? 'Could not record the review.');
+  return result as { decision: string; restored: boolean };
+}
+
 export async function setProfileModerationStatus(
   _admin: AdminRecord,
   profile: AdminDoc,

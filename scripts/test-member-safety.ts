@@ -8,6 +8,7 @@ import {
   completeAdultProfile, reportMember, requestMemberData, requestAccountDeletion, requireMemberSession, reservePhotoUpload, sendMessage, updateContactPhone,
 } from '../src/lib/server/memberSafety';
 import { uploadPhoto } from '../src/lib/server/memberPhoto';
+import { ReviewError, reviewUrgentReport } from '../src/lib/server/urgentReportReview';
 
 if (!/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '')) {
   throw new Error('These tests require a loopback Firestore emulator.');
@@ -488,9 +489,48 @@ test('urgent reports temporarily hide the reported profile with audit evidence a
   assert.deepEqual((await db.doc(`reports/${adminReport.id}`).get()).get('guard'), ['target is an administrator']);
   // The per-reporter restriction cap (2 per 7 days) queues further reports for human review instead of hiding.
   await reportMember(db, 'urg-reporter', 'urg-target-2', undefined, 'minor');
-  const third = await reportMember(db, 'urg-reporter', 'urg-target-3', undefined, 'threat_or_extortion').catch(e => e);
-  assert.ok(third instanceof MemberError && third.status === 429, 'daily urgent-report quota (3) stops the fourth report');
+  // Past the restricting limit (3 a day) a genuine complaint is never rejected: it is stored, alerted and queued for a human.
+  const fourth = await reportMember(db, 'urg-reporter', 'urg-target-3', undefined, 'threat_or_extortion');
   assert.equal((await db.doc('profiles/urg-target-3').get()).get('isVisible'), true);
+  const fourthDoc = (await db.doc(`reports/${fourth.id}`).get()).data()!;
+  assert.equal(fourthDoc.status, 'pending');
+  assert.equal(fourthDoc.restrictionState, 'not_applied');
+  assert.ok(fourthDoc.guard.some((g: string) => g.includes('daily urgent limit')));
+});
+
+test('urgent report review: dismissal restores, upholding keeps, reviews are permissioned, single-use and audited; new complaints reopen', async () => {
+  await Promise.all([member('rv-reporter', 'female'), member('rv-target', 'male'), member('rv-target-b', 'male')]);
+  await db.doc('admins/rv-admin').set({ active: true, role: 'super_admin' });
+  await db.doc('admins/rv-limited').set({ active: true, role: 'support', permissions: { viewReports: true } });
+  const first = await reportMember(db, 'rv-reporter', 'rv-target', undefined, 'impersonation');
+  assert.equal((await db.doc('profiles/rv-target').get()).get('moderationStatus'), 'hidden');
+  const repeat = await reportMember(db, 'rv-reporter', 'rv-target', undefined, 'impersonation');
+  assert.equal(repeat.id, first.id);
+  assert.equal((await db.doc(`reports/${first.id}`).get()).get('repeatCount'), 1);
+  const admin = { uid: 'rv-admin', authTime };
+  await assert.rejects(reviewUrgentReport(db, { uid: 'rv-limited', authTime }, first.id, 'dismissed', 'no'), (e: unknown) => e instanceof ReviewError && e.status === 403);
+  await assert.rejects(reviewUrgentReport(db, admin, first.id, 'maybe', 'x'), (e: unknown) => e instanceof ReviewError && e.status === 400);
+  await assert.rejects(reviewUrgentReport(db, admin, first.id, 'dismissed', ''), (e: unknown) => e instanceof ReviewError && e.status === 400);
+  await assert.rejects(reviewUrgentReport(db, admin, 'missing', 'dismissed', 'x'), (e: unknown) => e instanceof ReviewError && e.status === 404);
+  const done = await reviewUrgentReport(db, admin, first.id, 'dismissed', 'Checked: the account is genuine.');
+  assert.deepEqual(done, { decision: 'dismissed', restored: true });
+  const profile = (await db.doc('profiles/rv-target').get()).data()!;
+  assert.equal(profile.isVisible, true);
+  assert.equal(profile.moderationStatus, 'visible');
+  assert.equal(profile.restriction, undefined);
+  const closed = (await db.doc(`reports/${first.id}`).get()).data()!;
+  assert.equal(closed.status, 'reviewed');
+  assert.equal(closed.urgentOutcome, 'dismissed');
+  assert.equal(closed.restrictionState, 'restored');
+  await assert.rejects(reviewUrgentReport(db, admin, first.id, 'upheld', 'again'), (e: unknown) => e instanceof ReviewError && e.status === 409);
+  assert.equal((await db.collection('adminAuditLogs').where('reportId', '==', first.id).where('action', '==', 'URGENT_REPORT_REVIEW').get()).size, 1);
+  // After a review a new complaint about the same person is a new report, and upholding keeps the profile hidden.
+  const again = await reportMember(db, 'rv-reporter', 'rv-target', undefined, 'impersonation');
+  assert.notEqual(again.id, first.id);
+  const upheld = await reviewUrgentReport(db, admin, again.id, 'upheld', 'Confirmed impersonation.');
+  assert.deepEqual(upheld, { decision: 'upheld', restored: false });
+  assert.equal((await db.doc('profiles/rv-target').get()).get('isVisible'), false);
+  assert.equal((await db.doc(`reports/${again.id}`).get()).get('restrictionState'), 'upheld');
 });
 
 test('data requests are member-scoped, idempotent while open, limited and never change member data', async () => {

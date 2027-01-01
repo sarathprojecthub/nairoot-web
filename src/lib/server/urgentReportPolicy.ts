@@ -11,7 +11,8 @@ export const URGENT_CATEGORIES = {
 export type UrgentCategory = keyof typeof URGENT_CATEGORIES;
 
 export const URGENT_LIMITS = {
-  reportsPerDay: 3,            // urgent reports one member may file per rolling day (charged before anything is restricted)
+  restrictingReportsPerDay: 3, // urgent reports per rolling day that may auto-restrict; further ones still reach human review (never rejected)
+  hardCapPerDay: 20,           // storage-abuse ceiling only: beyond this the API refuses (429)
   restrictionsPerReporter7d: 2, // automatic restrictions one reporter may trigger per 7 days; further reports are queued for human review only
   dismissedStrikes: 2,         // reports an administrator dismissed as false; at this count the reporter's reports no longer auto-restrict
   breakerMinimum: 5,           // circuit breaker: never more than max(5, 10% of visible profiles) automatic restrictions active at once
@@ -23,7 +24,7 @@ export function isUrgentCategory(value: unknown): value is UrgentCategory {
 }
 
 export interface RestrictionInput {
-  reporter: { restrictionsLast7d: number; dismissedStrikes: number };
+  reporter: { restrictionsLast7d: number; dismissedStrikes: number; reportsToday: number };
   target: { exists: boolean; isAdmin: boolean; alreadyHidden: boolean };
   activeAutoRestrictions: number;
   visibleProfiles: number;
@@ -35,6 +36,7 @@ export function decideRestriction(input: RestrictionInput): { restrict: boolean;
   if (input.target.isAdmin) reasons.push('target is an administrator');
   if (input.target.alreadyHidden) reasons.push('target already hidden');
   if (input.reporter.dismissedStrikes >= URGENT_LIMITS.dismissedStrikes) reasons.push('reporter has dismissed reports');
+  if (input.reporter.reportsToday >= URGENT_LIMITS.restrictingReportsPerDay) reasons.push('reporter daily urgent limit reached (queued for review)');
   if (input.reporter.restrictionsLast7d >= URGENT_LIMITS.restrictionsPerReporter7d) reasons.push('reporter restriction limit reached');
   const ceiling = Math.max(URGENT_LIMITS.breakerMinimum, Math.ceil(input.visibleProfiles * URGENT_LIMITS.breakerShare));
   if (input.activeAutoRestrictions >= ceiling) reasons.push('circuit breaker: too many active automatic restrictions');

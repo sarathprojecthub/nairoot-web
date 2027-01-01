@@ -3,7 +3,7 @@ import test from 'node:test';
 import { decideRestriction, isUrgentCategory, URGENT_LIMITS } from './urgentReportPolicy';
 
 const base = {
-  reporter: { restrictionsLast7d: 0, dismissedStrikes: 0 },
+  reporter: { restrictionsLast7d: 0, dismissedStrikes: 0, reportsToday: 0 },
   target: { exists: true, isAdmin: false, alreadyHidden: false },
   activeAutoRestrictions: 0,
   visibleProfiles: 40,
@@ -22,6 +22,7 @@ test('every false-report guard independently prevents the automatic restriction'
     ['administrator target', { ...base, target: { ...base.target, isAdmin: true } }],
     ['already hidden', { ...base, target: { ...base.target, alreadyHidden: true } }],
     ['dismissed strikes', { ...base, reporter: { ...base.reporter, dismissedStrikes: URGENT_LIMITS.dismissedStrikes } }],
+    ['daily limit', { ...base, reporter: { ...base.reporter, reportsToday: URGENT_LIMITS.restrictingReportsPerDay } }],
     ['per-reporter limit', { ...base, reporter: { ...base.reporter, restrictionsLast7d: URGENT_LIMITS.restrictionsPerReporter7d } }],
     ['circuit breaker (10% of 40 = 5, min 5)', { ...base, activeAutoRestrictions: 5 }],
   ];
