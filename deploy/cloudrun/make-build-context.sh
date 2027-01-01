@@ -19,6 +19,7 @@ mkdir -p "$dest"
 git -C "$repo" archive --format=tar HEAD | tar -x -C "$dest"
 # Documentation, scripts and deploy tooling are not needed to build the image.
 rm -rf "$dest/deploy" "$dest/scripts"
+rm -f "$dest/vercel.json"   # Vercel-only build-skip guard, not an image input
 find "$dest" -maxdepth 1 -type f -name '*.md' -delete
 # Unit tests carry fixtures (fake secrets, sample keys) and are not part of the image.
 find "$dest/src" -type f \( -name '*.test.ts' -o -name '*.test.tsx' \) -delete
