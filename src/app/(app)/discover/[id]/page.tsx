@@ -118,7 +118,7 @@ export default function ProfileDetailPage() {
 
             {profile.bio && (
               <div className="mt-7">
-                <SubHead>Her story</SubHead>
+                <SubHead>About me</SubHead>
                 <p className="whitespace-pre-line leading-relaxed text-ink/90">{profile.bio}</p>
               </div>
             )}
