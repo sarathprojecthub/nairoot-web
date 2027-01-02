@@ -79,7 +79,10 @@ async function handle(request: Request, context: RouteContext<'/api/member/[acti
       if (action === 'delete-account') return reply(await requestAccountDeletion(db, uid, decoded.email ?? '', input.note));
       if (action === 'read') return reply(await markChatRead(db, uid, documentId(input.convId), documentId(input.messageId)));
       if (action === 'decline') return reply(await declineIntroduction(db, uid, documentId(input.introId)));
-      if (VERIFIED_EMAIL_ACTIONS.has(action) && decoded.email_verified !== true) return reply({ error: 'Verify your email to continue.' }, 403);
+      if (VERIFIED_EMAIL_ACTIONS.has(action) && decoded.email_verified !== true) {
+        // A legacy account has no email at all: point to the upgrade instead of an email that does not exist.
+        return reply({ error: decoded.email ? 'Verify your email to continue.' : 'Add an email to your account to continue: open Profile → Account → Secure your account.' }, 403);
+      }
       if (action === 'introduce') return reply(await createIntroduction(db, uid, documentId(input.recipientId), input.note));
       if (action === 'accept') return reply(await acceptIntroduction(db, uid, documentId(input.introId)));
       if (action === 'message') return reply(await sendMessage(db, uid, documentId(input.convId), documentId(input.messageId), input.text));

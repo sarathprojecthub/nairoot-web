@@ -267,3 +267,42 @@ export function addPasswordErrorMessage(code: string | null | undefined): string
       return 'We could not add a password. Please try again.';
   }
 }
+
+// ── Legacy accounts (older app versions: anonymous sign-in, no email) ────────
+// Ownership of such an account is shown only by still holding its signed-in session. A member who does can attach an email + password
+// (or Google) to the SAME uid with Firebase account linking; nothing is merged, no credential is replaced, and nobody else can do it for them.
+// A session that no longer exists cannot be proven and is left untouched (never linked by phone number or profile knowledge).
+
+export function isLegacyAccount(providerIds: ReadonlyArray<string>): boolean {
+  return providerIds.length === 0;
+}
+
+/** Returns a user-facing problem with the email or password chosen for a legacy upgrade, or null when acceptable. */
+export function legacyUpgradeProblem(email: string, password: string, confirmation: string): string | null {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return 'Enter a valid email address.';
+  return newPasswordProblem(password, confirmation);
+}
+
+export function legacyUpgradeMessage(code: string | null | undefined): string {
+  switch (code) {
+    case 'auth/email-already-in-use':
+    case 'auth/credential-already-in-use':
+      return 'This email already belongs to another The Nair Root account. Accounts are never merged automatically. Use a different email, or sign in to that account instead. Contact support if you need help.';
+    case 'auth/invalid-email':
+      return 'Enter a valid email address.';
+    case 'auth/weak-password':
+      return 'That password is too weak. Choose a longer one.';
+    case 'auth/provider-already-linked':
+      return 'This account already has a sign-in method.';
+    case 'auth/requires-recent-login':
+      return 'For your security, please close and reopen the app, then try again.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a little and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error. Check your connection and try again.';
+    case 'auth/operation-not-allowed':
+      return 'This sign-in method is not available right now. Please contact support.';
+    default:
+      return 'We could not secure your account. Please try again.';
+  }
+}

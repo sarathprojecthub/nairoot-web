@@ -13,7 +13,18 @@ export default function DeleteAccountPage() {
       title="Delete your account and data"
       subtitle="You can ask us to delete your The Nair Root account at any time. We check each request belongs to the account owner, then delete your data."
     >
-      <PolicySection title="Option 1: In the Android app (fastest)">
+      <PolicySection title="Option 1: On the website (fastest)">
+        <PolicyList
+          items={[
+            'Sign in on the website.',
+            'Open Profile → Account, data and privacy → Request account deletion.',
+            'Confirm the request. Your profile is hidden from Discover straight away, and the page shows the status of your request.',
+          ]}
+        />
+        <p>Because the request comes from your signed-in account, we do not need extra proof that the account is yours.</p>
+      </PolicySection>
+
+      <PolicySection title="Option 2: In the Android app">
         <PolicyList
           items={[
             'Open The Nair Root and sign in.',
@@ -24,7 +35,7 @@ export default function DeleteAccountPage() {
         <p>Because the request comes from your signed-in account, we do not need extra proof that the account is yours.</p>
       </PolicySection>
 
-      <PolicySection title="Option 2: By email">
+      <PolicySection title="Option 3: By email">
         <p>If you cannot use the app, email us from the email address registered on your account.</p>
         <a
           className="admin-primary mt-2"
