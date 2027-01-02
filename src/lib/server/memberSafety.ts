@@ -471,6 +471,7 @@ export async function ownerPhotoGrant(db: Firestore, uid: string, photo: unknown
 }
 
 export async function authorizeRestrictedPhoto(db: Firestore, grant: RestrictedPhotoGrant) {
+  if (!cohortAllows(grant.owner) || !cohortAllows(grant.viewer)) throw new MemberError(404, 'Member unavailable.');   // test window: tester-to-tester only
   const authTime = Math.floor((grant.issuedAt ?? 0) / 1000);
   if (grant.viewer === grant.owner) {
     await requireMemberSession(db, grant.viewer, authTime);

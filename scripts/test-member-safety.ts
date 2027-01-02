@@ -4,12 +4,14 @@ import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import sharp from 'sharp';
 import {
-  acceptIntroduction, authorizeRestrictedPhoto, createIntroduction, discoverMembers, declineIntroduction, markChatRead, MemberError, profileAge, readProfile, readProfiles,
+  acceptIntroduction, authorizeRestrictedPhoto, createIntroduction, discoverMembers, declineIntroduction, markChatRead, MemberError, ownerPhotoGrant, profileAge, readProfile, readProfiles,
   completeAdultProfile, reportMember, requestMemberData, requestAccountDeletion, requireMemberSession, reservePhotoUpload, sendMessage, updateContactPhone,
 } from '../src/lib/server/memberSafety';
 import { uploadPhoto } from '../src/lib/server/memberPhoto';
 import { ReviewError, reviewUrgentReport } from '../src/lib/server/urgentReportReview';
 import { inCohort } from '../src/lib/server/testCohort';
+import { verifyPhotoGrant } from '../src/lib/server/restrictedPhotoToken';
+import { memberMediaRoot } from '../src/lib/server/mediaNamespace';
 
 if (!/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '')) {
   throw new Error('These tests require a loopback Firestore emulator.');
@@ -600,4 +602,41 @@ test('test window: testers can discover and interact only with other testers; ge
   assert.equal((await db.doc('profiles/tw-genuine-f').get()).get('isVisible'), true);
   // ...but they can report another tester (needed for the urgent-report device test)
   await asTester(() => reportMember(db, 'tw-m', 'tw-f', 'test report'));
+});
+
+test('test window photo delivery: grants are issued and honoured only between testers, in both directions, and owner-photo never crosses accounts', async () => {
+  const cdnAuth = `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME ?? 'dxee0x4hf'}/image/authenticated/v1/${memberMediaRoot()}/users`;
+  const photoOf = (uid: string) => `${cdnAuth}/${uid}/photos/p.jpg`;
+  await Promise.all([
+    member('tp-m', 'male', { createdAt: 9e12, photos: [photoOf('tp-m')] }),
+    member('tp-f', 'female', { createdAt: 9e12, photos: [photoOf('tp-f')] }),
+    member('tp-gf', 'female', { createdAt: 9e12, photos: [photoOf('tp-gf')] }),
+    member('tp-gm', 'male', { createdAt: 9e12, photos: [photoOf('tp-gm')] }),
+  ]);
+  const cohort = new Set(['tp-m', 'tp-f']);
+  const asTester = <T>(work: () => Promise<T>) => inCohort(cohort, work);
+  const notFound = rejectsWith(404);
+  const grant = (viewer: string, owner: string) => ({ viewer, owner, slot: 0, photo: photoOf(owner), issuedAt: Date.now() });
+
+  // the only photo address a tester's Discover returns belongs to the other tester
+  const found = await asTester(() => discoverMembers(db, 'tp-m', null, 20, authTime));
+  assert.deepEqual(found.profiles.map(profile => profile.uid), ['tp-f']);
+  const owners = found.profiles.flatMap(profile => profile.photos).map(url => verifyPhotoGrant(new URL(url).pathname.split('/').at(-1)!)?.owner);
+  assert.deepEqual(owners, ['tp-f']);
+
+  // delivery: tester -> tester and a tester's own photo are served
+  await asTester(() => authorizeRestrictedPhoto(db, grant('tp-m', 'tp-f')));
+  await asTester(() => authorizeRestrictedPhoto(db, grant('tp-m', 'tp-m')));
+  // tester -> genuine member is denied even with a validly signed grant
+  await assert.rejects(asTester(() => authorizeRestrictedPhoto(db, grant('tp-m', 'tp-gf'))), notFound);
+  // genuine viewer (for example a link issued before the window) -> tester, and a genuine member's own photo, are denied in the window
+  await assert.rejects(asTester(() => authorizeRestrictedPhoto(db, grant('tp-gm', 'tp-f'))), notFound);
+  await assert.rejects(asTester(() => authorizeRestrictedPhoto(db, grant('tp-gf', 'tp-gf'))), notFound);
+  // controls: with no window the same genuine-member grants are authorised, so the denials above are the window's doing
+  await authorizeRestrictedPhoto(db, grant('tp-m', 'tp-gf'));
+  await authorizeRestrictedPhoto(db, grant('tp-gm', 'tp-f'));
+
+  // owner-photo cannot mint a grant for another account's photo, with or without a window
+  await assert.rejects(ownerPhotoGrant(db, 'tp-m', photoOf('tp-gf')), notFound);
+  await assert.rejects(asTester(() => ownerPhotoGrant(db, 'tp-m', photoOf('tp-f'))), notFound);
 });

@@ -6,7 +6,7 @@ import { authorizeRestrictedPhoto } from '@/lib/server/memberSafety';
 import { fetchProviderPhoto } from '@/lib/server/photoFetch';
 import { authenticatedPhotoPath, photoTransformation, verifyPhotoGrant } from '@/lib/server/restrictedPhotoToken';
 import { clientAddress, rateLimitConfig, sharedBuckets, tooManyRequests } from '@/lib/server/rateLimit';
-import { windowCohort } from '@/lib/server/testCohort';
+import { inCohort, windowCohort } from '@/lib/server/testCohort';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -37,11 +37,6 @@ export async function GET(request: Request, context: { params: Promise<{ grant: 
   try {
     const viewer = await adminAuth().getUser(grant.viewer);
     if (viewer.disabled || (grant.issuedAt ?? 0) < Date.parse(viewer.tokensValidAfterTime ?? '')) return new Response(null, { status: 404, headers });
-    // Test window: a photo is delivered only for a tester's own or another tester's photo (operator evidence grants are unaffected).
-    if (!grant.caseId) {
-      const cohort = await windowCohort(adminAuth());
-      if (cohort && grant.viewer !== grant.owner && !(cohort.has(grant.owner) && cohort.has(grant.viewer))) return new Response(null, { status: 404, headers });
-    }
     const db = adminFirestore();
     const path = authenticatedPhotoPath(grant.photo, grant.owner);
     if (!path) return new Response(null, { status: 404, headers });
@@ -66,7 +61,8 @@ export async function GET(request: Request, context: { params: Promise<{ grant: 
       });
       if (!authorized) return new Response(null, { status: 404, headers });
     } else {
-      await authorizeRestrictedPhoto(db, grant);
+      // Test window: authorizeRestrictedPhoto only serves tester-to-tester photos while a window is active (operator evidence grants above are unaffected).
+      await inCohort(await windowCohort(adminAuth()), () => authorizeRestrictedPhoto(db, grant));
     }
     const secret = process.env.CLOUDINARY_API_SECRET;
     const cloud = process.env.CLOUDINARY_CLOUD_NAME;
