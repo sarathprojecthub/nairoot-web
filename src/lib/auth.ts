@@ -13,7 +13,8 @@
 // -----------------------------------------------------------------------------
 
 import {
-  createUserWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut,
+  EmailAuthProvider, GoogleAuthProvider, createUserWithEmailAndPassword, linkWithCredential, linkWithPopup, reauthenticateWithPopup,
+  sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signInWithPopup, signOut,
 } from 'firebase/auth';
 import { auth } from './firebase';
 import {
@@ -24,6 +25,7 @@ import { createUserDoc } from './user';
 import { setAuthMutationPending } from './authMutation';
 import { normalizeIndianPhone } from './phoneIndex';
 import { POLICY_VERSION } from './policyLinks';
+import { PROVIDER_GOOGLE, canAddPassword, canLinkGoogle, providerIdsOf, newPasswordProblem } from './authProviderPolicy';
 
 /**
  * Create a new account, then ensure the private users/{uid} doc exists.
@@ -87,4 +89,73 @@ export async function logout(): Promise<void> {
       if (key.startsWith('tnr.chatRetry:')) window.sessionStorage.removeItem(key);
     }
   } catch { /* browser storage may be unavailable */ }
+}
+
+// ── Google ───────────────────────────────────────────────────────────────────
+// Same behaviour as the Android app (authService.ts): the same Firebase Google provider, the same users/{uid} bootstrap, and the same rule that
+// accounts are never merged by this code. If the email already belongs to a password account Firebase decides (same account or
+// auth/account-exists-with-different-credential); either way the uid and all data stay exactly as they were.
+
+export type GoogleSignInResult = 'signed_in' | 'cancelled';
+const SILENT_POPUP_CODES = new Set(['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled']);
+
+function googleProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return provider;
+}
+
+/** Sign in or sign up with Google. A new account is routed to "complete account" (contact number) and policy acceptance afterwards. */
+export async function signInWithGoogle(): Promise<GoogleSignInResult> {
+  setAuthMutationPending(true);
+  try {
+    await completeSignInBootstrap({
+      signIn: () => signInWithPopup(auth, googleProvider()),
+      createUserDoc,
+      getUid: (user) => user.uid,
+    });
+    return 'signed_in';
+  } catch (error) {
+    if (SILENT_POPUP_CODES.has((error as { code?: string })?.code ?? '')) return 'cancelled';
+    throw error;
+  } finally {
+    setAuthMutationPending(false);
+  }
+}
+
+/** Connect Google to the signed-in password account (same uid). Returns the connected Google email. */
+export async function linkGoogleAccount(): Promise<{ status: 'linked'; email: string } | { status: 'cancelled' }> {
+  const current = auth.currentUser;
+  if (!current) throw Object.assign(new Error('auth/requires-recent-login'), { code: 'auth/requires-recent-login' });
+  if (!canLinkGoogle(providerIdsOf(current))) {
+    const code = providerIdsOf(current).includes(PROVIDER_GOOGLE) ? 'auth/provider-already-linked' : 'auth/operation-not-allowed';
+    throw Object.assign(new Error(code), { code });
+  }
+  try {
+    const result = await linkWithPopup(current, googleProvider());
+    await result.user.reload().catch(() => {});
+    return { status: 'linked', email: result.user.providerData.find(p => p.providerId === PROVIDER_GOOGLE)?.email ?? '' };
+  } catch (error) {
+    if (SILENT_POPUP_CODES.has((error as { code?: string })?.code ?? '')) return { status: 'cancelled' };
+    throw error;
+  }
+}
+
+/** Add a password to a Google-only account after a fresh Google confirmation (same uid). The member always chooses a new password. */
+export async function addPasswordToGoogleAccount(password: string, confirmation: string): Promise<{ status: 'added' | 'cancelled' }> {
+  const current = auth.currentUser;
+  if (!current || !current.email) throw Object.assign(new Error('auth/requires-recent-login'), { code: 'auth/requires-recent-login' });
+  if (!canAddPassword(providerIdsOf(current))) throw Object.assign(new Error('NOT_GOOGLE_ONLY'), { code: 'NOT_GOOGLE_ONLY' });
+  if (!current.emailVerified) throw Object.assign(new Error('EMAIL_NOT_VERIFIED'), { code: 'EMAIL_NOT_VERIFIED' });
+  const problem = newPasswordProblem(password, confirmation);
+  if (problem) throw Object.assign(new Error(problem), { code: 'auth/weak-password' });
+  try {
+    await reauthenticateWithPopup(current, googleProvider());
+    await linkWithCredential(current, EmailAuthProvider.credential(current.email, password));
+    await current.reload().catch(() => {});
+    return { status: 'added' };
+  } catch (error) {
+    if (SILENT_POPUP_CODES.has((error as { code?: string })?.code ?? '')) return { status: 'cancelled' };
+    throw error;
+  }
 }

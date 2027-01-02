@@ -6,6 +6,8 @@ import { db } from '@/lib/firebase';
 import { useAuth } from '@/components/AuthProvider';
 import { repairMissingBootstrapUserDoc } from '@/lib/authBootstrap';
 import { createUserDoc } from '@/lib/user';
+import { accountStep, type AccountStep } from '@/lib/accountGate';
+import { providerIdsOf } from '@/lib/authProviderPolicy';
 
 export interface CurrentUser {
   uid: string | null;
@@ -13,12 +15,16 @@ export interface CurrentUser {
   phone: string | null;
   loading: boolean;
   authMutationPending: boolean;
+  /** A step the member must finish before using the app (contact number, policy acceptance), or null. Same rule as Android's AuthGuard. */
+  accountStep: AccountStep;
 }
 
 interface UserDocState {
   observedUid: string | null;
   isOnboarded: boolean;
   phone: string | null;
+  policyAcceptedVersion?: number;
+  createdAt?: number;
   loaded: boolean;
 }
 
@@ -52,6 +58,8 @@ export function useCurrentUser(): CurrentUser {
             observedUid: uid,
             isOnboarded: Boolean(data?.isOnboarded),
             phone: (data?.phone as string) ?? null,
+            policyAcceptedVersion: typeof data?.policyAcceptedVersion === 'number' ? data.policyAcceptedVersion : undefined,
+            createdAt: typeof data?.createdAt === 'number' ? data.createdAt : undefined,
             loaded: true,
           });
           return;
@@ -107,6 +115,9 @@ export function useCurrentUser(): CurrentUser {
   const docLoaded = uid ? docState.observedUid === uid && docState.loaded : false;
   const isOnboarded = uid && docState.observedUid === uid ? docState.isOnboarded : false;
   const phone = uid && docState.observedUid === uid ? docState.phone : null;
+  const step = uid && docLoaded && docState.observedUid === uid
+    ? accountStep({ uid, user: { phone: docState.phone ?? '', policyAcceptedVersion: docState.policyAcceptedVersion, createdAt: docState.createdAt }, providerIds: providerIdsOf(user) })
+    : null;
 
   return {
     uid,
@@ -114,5 +125,6 @@ export function useCurrentUser(): CurrentUser {
     phone,
     loading: authMutationPending || authLoading || (!!uid && !docLoaded),
     authMutationPending,
+    accountStep: step,
   };
 }

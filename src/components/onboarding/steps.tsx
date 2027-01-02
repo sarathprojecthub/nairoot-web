@@ -12,6 +12,7 @@ import {
   SIBLING_COUNTS, FAMILY_DESC_STARTERS, MAX_FAMILY_DESC, BIO_STARTERS, BIO_MIN_CHARS,
   BIO_MAX_CHARS, PROMPT_QUESTIONS, PROMPT_MAX_CHARS, MAX_PHOTOS, MIN_AGE, MAX_AGE,
 } from '@/lib/onboarding/options';
+import { minimumMarriageAge } from '@/lib/marriageAge';
 import { computeAge, isValidCalendarDate, deriveFromCreatingFor } from '@/lib/onboarding/data';
 import type { OnboardingData } from '@/lib/onboarding/data';
 import {
@@ -78,7 +79,8 @@ function DobField({ data, update }: StepProps) {
       if (!isValidCalendarDate(d, m, y)) setError('Enter a valid date');
       else {
         const calculated = computeAge(y, m, d);
-        if (calculated < MIN_AGE) setError(`Must be at least ${MIN_AGE}`);
+        const minimum = data.gender ? Math.max(MIN_AGE, minimumMarriageAge(data.gender)) : MIN_AGE;
+        if (calculated < minimum) setError(`Must be at least ${minimum}${minimum > MIN_AGE ? ' (the minimum legal age to marry)' : ''}`);
         else if (calculated > MAX_AGE) setError('Enter a valid birth year');
         else {
           setAge(calculated);

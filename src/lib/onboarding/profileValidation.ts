@@ -1,4 +1,5 @@
 import type { OnboardingData } from './data';
+import { minimumMarriageAge } from '../marriageAge';
 import { BIO_MAX_CHARS, BIO_MIN_CHARS, MANUAL_OPTION_VALUE, MAX_AGE, MIN_AGE } from './options';
 
 export type ProfileSectionId = 'photos' | 'about' | 'background' | 'location' | 'work' | 'family' | 'bio';
@@ -46,7 +47,16 @@ export function validateProfile(data: OnboardingData): ProfileValidationError[] 
   if (!data.photos.length) errors.push({ field: 'photos', section: 'photos', message: 'Add at least one profile photo.' });
   if (!data.creatingFor) errors.push({ field: 'creatingFor', section: 'about', message: 'Choose who this profile is for.' });
   if (compactProfileText(data.name).length < 2) errors.push({ field: 'name', section: 'about', message: 'Enter the full name.' });
-  if (!data.dob || age < MIN_AGE || age > MAX_AGE) errors.push({ field: 'dob', section: 'about', message: 'You must be between 18 and 65 years old.' });
+  // Minimum legal age to marry: 21 for men and any other gender, 18 for women (same rule as Android and the member API).
+  const minAge = data.gender ? Math.max(MIN_AGE, minimumMarriageAge(data.gender)) : MIN_AGE;
+  if (!data.dob || age < minAge || age > MAX_AGE) {
+    errors.push({
+      field: 'dob', section: 'about',
+      message: minAge > MIN_AGE
+        ? `You must be at least ${minAge} (the minimum legal age to marry) and no more than ${MAX_AGE}.`
+        : `You must be between ${MIN_AGE} and ${MAX_AGE} years old.`,
+    });
+  }
   if (!data.height) errors.push({ field: 'height', section: 'about', message: 'Select height.' });
   if (!data.maritalStatus) errors.push({ field: 'maritalStatus', section: 'about', message: 'Select marital status.' });
   if (!data.motherTongue || isManualPlaceholder(data.motherTongue)) errors.push({ field: 'motherTongue', section: 'about', message: 'Select or enter a mother tongue.' });

@@ -125,3 +125,9 @@ export async function completeOnboarding(uid: string): Promise<void> {
     { merge: true },
   );
 }
+
+/** Record acceptance of the current Terms, Privacy Policy and Community Guidelines version (same write as Android acceptPolicies). */
+export async function acceptPolicies(uid: string, version: number): Promise<void> {
+  const now = Date.now();
+  await setDoc(doc(db, USERS, uid), { policyAcceptedVersion: version, policyAcceptedAt: now, lastActive: now }, { merge: true });
+}

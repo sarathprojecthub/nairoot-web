@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ProfilePhoto } from '@/components/ProfilePhoto';
 import { memberRequest } from '@/lib/memberApi';
@@ -390,6 +391,12 @@ function ProfileEdit({ uid, isOnboarded, loading, phone }: Pick<ReturnType<typeo
           <TextArea value={profile.family} onChange={(v) => set('family', v)} maxLength={280} rows={3} placeholder="A short note about your family…" />
         </div>
       </div>
+
+      <section className="mt-10 rounded-2xl border border-line-strong bg-ivory-deep p-4">
+        <h2 className="font-serif text-lg font-semibold text-charcoal">Account, data and privacy</h2>
+        <p className="mt-1 text-sm text-muted">Connect Google, request a copy of your data, or request account deletion.</p>
+        <Link href="/profile/account" className="mt-2 inline-block text-sm font-semibold text-maroon hover:underline">Open account settings</Link>
+      </section>
 
       <div className="sticky bottom-0 mt-8 flex items-center gap-3 border-t border-line bg-ivory/90 py-4 backdrop-blur">
         <div className="w-40"><PrimaryButton onClick={save} loading={saving}>Save changes</PrimaryButton></div>
