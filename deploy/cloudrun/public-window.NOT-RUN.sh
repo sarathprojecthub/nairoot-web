@@ -11,7 +11,7 @@
 #  * the tester list lives only in the revision environment (never committed, never printed);
 #  * the grant EXPIRES by itself (IAM condition) and w1_open checks the condition attached, else closes at once; w2_close removes it early;
 #  * emergency stop = ingress=internal (measured ~3-4 s) then binding removal.
-# Order: w0_deploy_note (new revision, no traffic) -> w0b_route (tag + 100% traffic to it, still private) -> w3_verify (read-only)
+# Order: w0_deploy_note / w0c_finalize (new revision, no traffic) -> w0b_route (tag + 100% traffic to it, still private) -> w3_verify (read-only)
 #        -> w1_open (needs approval at that moment) -> device tests -> w2_close.
 #   WIN_REV=nairoot-web-0000N-xxx WIN_DIGESTS=sha256:... TAG=rc2 MINUTES=60 ./public-window.NOT-RUN.sh w0b_route w3_verify w1_open
 set -euo pipefail
@@ -81,6 +81,13 @@ w0_deploy_note() {
 # 2) Note the new revision name, then run w0b_route with WIN_REV=<that name>.
 # Revisions created before this build (00001, 00002, 00003) have no TEST_WINDOW_EMAILS and must never be reachable while the grant exists.
 TXT
+}
+
+w0c_finalize() {   # no image rebuild: a NEW revision from the sealed revision's image, carrying the REAL tester list and the hard-stop time. 0% traffic, private.
+  guard; [ -n "${WINDOW_EMAILS:-}" ] && [ -n "${WINDOW_UNTIL:-}" ] || { echo "set WINDOW_EMAILS=a@x,b@y and WINDOW_UNTIL=<ISO time, planned close + up to 30 min>"; exit 1; }
+  run $G run services update "$SERVICE" --project="$HOST" --region="$REGION" --no-traffic --tag=win \
+    --update-env-vars="^#^TEST_WINDOW_EMAILS=$WINDOW_EMAILS#TEST_WINDOW_UNTIL=$WINDOW_UNTIL"
+  echo "# now: WIN_REV=<the new revision name> and WIN_DIGESTS=<image digest> for w0b_route / w1_open"
 }
 
 w0b_route() {   # still private: point the default URLs and the test tag at the restricted revision; drop every other tag
