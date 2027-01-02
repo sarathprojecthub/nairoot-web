@@ -13,11 +13,11 @@
 #  * emergency stop = ingress=internal (measured ~3-4 s) then binding removal.
 # Order: w0_deploy_note / w0c_finalize (new revision, no traffic) -> w0b_route (tag + 100% traffic to it, still private) -> w3_verify (read-only)
 #        -> w1_open (needs approval at that moment) -> device tests -> w2_close.
-#   WIN_REV=nairoot-web-0000N-xxx WIN_DIGESTS=sha256:... TAG=rc2 MINUTES=60 ./public-window.NOT-RUN.sh w0b_route w3_verify w1_open
+#   WIN_REV=nairoot-web-0000N-xxx WIN_DIGESTS=sha256:... TAG=rc2 ./public-window.NOT-RUN.sh w0b_route w3_verify w1_open   # the window end is the revision's TEST_WINDOW_UNTIL
 set -euo pipefail
 G="${GCLOUD:-$HOME/google-cloud-sdk/bin/gcloud}"
 HOST=nairoot-host-prod; HOST_NUM=223850111959; REGION=asia-south1; SERVICE=nairoot-web
-TAG="${TAG:-rc2}"; MINUTES="${MINUTES:-60}"
+TAG="${TAG:-rc2}"
 run() { echo "+ $*"; [ "${RUN:-0}" = 1 ] && "$@" || true; }
 guard() { [ "$($G projects describe "$HOST" --format='value(projectNumber)')" = "$HOST_NUM" ] || { echo "refusing: $HOST is not $HOST_NUM"; exit 1; }; }
 tagurl() { $G run services describe "$SERVICE" --project="$HOST" --region="$REGION" --format=json | python3 -c "import json,sys;t=[x for x in json.load(sys.stdin)['status']['traffic'] if x.get('tag')=='$TAG'];print(t[0]['url'] if t else '')"; }
@@ -37,27 +37,29 @@ print('BAD|'+'; '.join(bad) if bad else 'OK|'+' '.join(sorted(set(n for n in nam
   [ "${revs%%|*}" = OK ] || { echo "REFUSING: ${revs#BAD|}"; return 1; }
   revs="${revs#OK|}"; [ -n "$revs" ] || { echo "REFUSING: no serving revision found"; return 1; }
   [ -n "${WIN_DIGESTS:-}" ] || { echo "REFUSING: set WIN_DIGESTS=sha256:<approved image digest>[,<digest>...] (the build that contains the tester check)"; return 1; }
-  local r ok=1
+  local r ok=1 ends=""
   for r in $revs; do
-    local res; res="$($G run revisions describe "$r" --project="$HOST" --region="$REGION" --format=json | WIN_DIGESTS="$WIN_DIGESTS" CHECK_MINUTES="${CHECK_MINUTES:-0}" python3 -c "
+    local res; res="$($G run revisions describe "$r" --project="$HOST" --region="$REGION" --format=json | WIN_DIGESTS="$WIN_DIGESTS" MIN_LEFT="${MIN_LEFT_SEC:-0}" python3 -c "
 import json,os,sys,time,datetime
 d=json.load(sys.stdin); c=d['spec']['containers'][0]
 env={e['name']:e.get('value','') for e in c.get('env',[])}
 dig=c['image'].split('@')[-1]
 why=[]
 if not env.get('TEST_WINDOW_EMAILS','').strip(): why.append('no TEST_WINDOW_EMAILS')
-u=env.get('TEST_WINDOW_UNTIL','').strip(); need=int(os.environ.get('CHECK_MINUTES','0'))*60
+u=env.get('TEST_WINDOW_UNTIL','').strip(); need=int(os.environ.get('MIN_LEFT','0'))
 try: at=float(u) / 1000 if u.isdigit() else datetime.datetime.fromisoformat(u.replace('Z','+00:00')).timestamp()
 except Exception: at=None
 if at is None: why.append('no valid TEST_WINDOW_UNTIL (application hard stop)')
-elif at < time.time()+need: why.append('TEST_WINDOW_UNTIL is before the requested window ends')
-elif at > time.time()+need+5400: why.append('TEST_WINDOW_UNTIL is more than 90 min after the window ends')
+elif at <= time.time()+need: why.append('TEST_WINDOW_UNTIL has passed or leaves too little time')
+elif at > time.time()+10800: why.append('TEST_WINDOW_UNTIL is more than 3 hours away')
 if dig not in [x.strip() for x in os.environ['WIN_DIGESTS'].split(',') if x.strip()]: why.append('image digest not approved ('+dig[:19]+')')
-print('OK' if not why else 'NO: '+', '.join(why))")"
-    echo "  reachable revision $r -> $res"; [ "$res" = OK ] || ok=0
+print('OK until=%d'%int(at) if not why else 'NO: '+', '.join(why))")"
+    echo "  reachable revision $r -> $res"; [ "${res%% *}" = OK ] || ok=0; ends="$ends ${res##*until=}"
   done
   [ "$ok" = 1 ] || { echo "REFUSING: at least one reachable revision does not enforce the tester list. Fix with w0_deploy_note + w0b_route."; return 1; }
-  echo "  every reachable revision enforces the tester list and runs an approved image"
+  [ "$(printf '%s\n' $ends | sort -u | wc -l | tr -d ' ')" = 1 ] || { echo "REFUSING: the reachable revisions disagree on TEST_WINDOW_UNTIL"; return 1; }
+  WINDOW_END_EPOCH="$(printf '%s\n' $ends | sort -u | head -1)"
+  echo "  every reachable revision enforces the tester list and runs an approved image; application hard stop = $(date -u -r "$WINDOW_END_EPOCH" '+%Y-%m-%dT%H:%M:%SZ') (the window end)"
 }
 
 # Every URL the service answers on. Prints them; probes return only status codes.
@@ -97,12 +99,18 @@ w0b_route() {   # still private: point the default URLs and the test tag at the 
   echo "# the test APK keeps working: its baked-in origin is the $TAG URL, which now serves the restricted revision"
 }
 
-w1_open() {
-  guard; [[ "$MINUTES" =~ ^[0-9]+$ ]] && [ "$MINUTES" -ge 5 ] && [ "$MINUTES" -le 180 ] || { echo "MINUTES must be 5..180"; exit 1; }
-  [ -n "$(tagurl)" ] || { echo "no revision tagged $TAG"; exit 1; }
-  CHECK_MINUTES="$MINUTES" assert_restricted || exit 1
-  local expiry; expiry="$(python3 -c "import datetime;print((datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=$MINUTES)).strftime('%Y-%m-%dT%H:%M:%SZ'))")"
-  echo "# window closes by itself at $expiry (IAM condition) and with w2_close"
+anon_denied() {   # 0 when every URL answers an anonymous request with 403/404 (IAM or ingress refusal)
+  local u bad=0 code; for u in $(all_urls); do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$u/api/health" || echo 000)"
+    case "$code" in 403|404) ;; *) bad=1;; esac; echo "  anonymous $u -> $code"
+  done; return $bad
+}
+
+w1_open() {   # the window ends at the revision's own hard-stop time: IAM expiry, automatic close and the application hard stop all use it
+  guard; [ -n "$(tagurl)" ] || { echo "no revision tagged $TAG"; exit 1; }
+  MIN_LEFT_SEC=300 assert_restricted || exit 1
+  local expiry; expiry="$(date -u -r "$WINDOW_END_EPOCH" '+%Y-%m-%dT%H:%M:%SZ')"
+  echo "# window closes by itself at $expiry (IAM condition, automatic close, application hard stop) and with w2_close"
   run $G run services add-iam-policy-binding "$SERVICE" --project="$HOST" --region="$REGION" --member=allUsers --role=roles/run.invoker \
     --condition="expression=request.time < timestamp('$expiry'),title=testwindow,description=time-limited device testing"
   if [ "${RUN:-0}" = 1 ]; then   # a grant without an expiry condition is not acceptable: close it at once
@@ -114,12 +122,46 @@ sys.exit(0 if b and all(x.get('condition',{}).get('expression') for x in b) else
   echo "# devices use: $(tagurl)   (any other URL of this service also serves the restricted revision)"
 }
 
-w2_close() {  # emergency stop AND normal close: fastest control first
+w2_close() {  # normal close: remove the grant, then WAIT until anonymous requests are actually refused. Never re-opens ingress on a guess.
+  guard
+  run $G run services remove-iam-policy-binding "$SERVICE" --project="$HOST" --region="$REGION" --member=allUsers --role=roles/run.invoker --all
+  [ "${RUN:-0}" = 1 ] || return 0
+  local t0=$SECONDS
+  while ! anon_denied >/dev/null 2>&1; do
+    if [ $((SECONDS-t0)) -ge "${CLOSE_WAIT_SEC:-240}" ]; then
+      echo "anonymous access still allowed after $((SECONDS-t0)) s - applying the emergency stop (ingress=internal); it STAYS internal until w2b_restore"
+      $G run services update "$SERVICE" --project="$HOST" --region="$REGION" --ingress=internal; return 2
+    fi; sleep 5
+  done
+  echo "anonymous requests refused on every URL after $((SECONDS-t0)) s"; anon_denied
+}
+
+w2_emergency() {  # fastest control first: ~3 s. Ingress stays internal until you run w2b_restore.
   guard
   run $G run services update "$SERVICE" --project="$HOST" --region="$REGION" --ingress=internal
   run $G run services remove-iam-policy-binding "$SERVICE" --project="$HOST" --region="$REGION" --member=allUsers --role=roles/run.invoker --all
+  echo "# service is unreachable from the internet now; run w2b_restore when you want the private service back"
+}
+
+w2b_restore() {   # only when no public grant exists; re-checks anonymous refusal and re-seals at once if anything is allowed
+  guard
+  [ -z "$($G run services get-iam-policy "$SERVICE" --project="$HOST" --region="$REGION" --format='value(bindings.members)')" ] || { echo "REFUSING: an invoker binding still exists"; return 1; }
   run $G run services update "$SERVICE" --project="$HOST" --region="$REGION" --ingress=all
-  echo "# ingress returns to 'all' only after the public binding is gone, so the service is private again"
+  [ "${RUN:-0}" = 1 ] || return 0
+  sleep 10; anon_denied || { echo "anonymous access allowed - sealing again"; $G run services update "$SERVICE" --project="$HOST" --region="$REGION" --ingress=internal; return 1; }
+}
+
+w5_autoclose() {   # run in the background when the window opens; sleeps until the hard-stop time, then PROVES the IAM expiry and closes
+  guard; MIN_LEFT_SEC=0 assert_restricted >/dev/null || { echo "cannot read the window end"; exit 1; }
+  local out="${REPORT:-$HOME/NairRoot-window/close-$(date -u +%Y%m%dT%H%M%SZ).txt}"; mkdir -p "$(dirname "$out")"
+  {
+    echo "window end (hard stop): $(date -u -r "$WINDOW_END_EPOCH" '+%Y-%m-%dT%H:%M:%SZ')"
+    local wait=$((WINDOW_END_EPOCH + ${EXPIRY_GRACE_SEC:-30} - $(date +%s))); [ "$wait" -gt 0 ] && sleep "$wait"
+    echo "== at close +${EXPIRY_GRACE_SEC:-30}s, BEFORE any action: did the IAM expiry fire on its own?"
+    if anon_denied; then echo "IAM_EXPIRY_FIRED=yes"; else echo "IAM_EXPIRY_FIRED=no (the application hard stop still refuses members)"; fi
+    echo "== closing (RUN=1)"; RUN=1 w2_close || echo "close returned $?"
+    echo "== final state"; w3_verify
+  } 2>&1 | tee "$out"; echo "report: $out"
 }
 
 w3_verify() {  # READ-ONLY (PROBE=1 additionally sends ONE request per URL with a non-listed account's ID token typed at a hidden prompt; expect 403)
@@ -145,5 +187,5 @@ w4_drill() {  # rehearse the emergency stop on the PRIVATE service (no public bi
   sleep 5; echo "after: authenticated health -> $(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -H "Authorization: Bearer $($G auth print-identity-token)" "$url/api/health") (expect 200)"
 }
 
-if [ "$#" -eq 0 ]; then echo "Steps: w0_deploy_note w0b_route w1_open w2_close w3_verify w4_drill"; exit 0; fi
+if [ "$#" -eq 0 ]; then echo "Steps: w0_deploy_note w0c_finalize w0b_route w1_open w2_close w2_emergency w2b_restore w5_autoclose w3_verify w4_drill"; exit 0; fi
 for s in "$@"; do "$s"; done
