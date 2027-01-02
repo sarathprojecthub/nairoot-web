@@ -29,7 +29,7 @@ fail=0
 say() { echo "BLOCKED: $*" >&2; fail=1; }
 
 # 1. Allowlist: every file must be a known build input. Anything else (a stray key, notes, a new top-level file) stops the run.
-allowed='^(package\.json|package-lock\.json|Dockerfile|\.dockerignore|\.gitignore|\.gcloudignore|next\.config\.ts|tsconfig\.json|eslint\.config\.mjs|postcss\.config\.mjs|next-env\.d\.ts)$|^(public|src)/[^[:space:]]+$'
+allowed='^(package\.json|package-lock\.json|Dockerfile|\.dockerignore|\.gitignore|\.gcloudignore|next\.config\.ts|tsconfig\.json|eslint\.config\.mjs|postcss\.config\.mjs|next-env\.d\.ts)$|^(public|src)/[^[:space:]]+$|^contracts/member-api\.v1\.json$'
 while IFS= read -r f; do
   [[ "$f" =~ $allowed ]] || say "path not on the allowlist: $f"
 done < <(cd "$dest" && find . -type f | sed 's|^\./||' | sort)
