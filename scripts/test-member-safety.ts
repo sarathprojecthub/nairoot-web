@@ -640,3 +640,31 @@ test('test window photo delivery: grants are issued and honoured only between te
   await assert.rejects(ownerPhotoGrant(db, 'tp-m', photoOf('tp-gf')), notFound);
   await assert.rejects(asTester(() => ownerPhotoGrant(db, 'tp-m', photoOf('tp-f'))), notFound);
 });
+
+test('data access and correction requests neither sign the member out nor restrict the account or profile', async () => {
+  await member('keeps-access', 'female', { dob: '1998-01-01', createdAt: 9e12, photos: [primary] }, { policyAcceptedVersion: 2, isOnboarded: true });
+  await member('looker', 'male');
+  const before = {
+    user: (await db.doc('users/keeps-access').get()).data(),
+    profile: (await db.doc('profiles/keeps-access').get()).data(),
+  };
+  const oldSession = authTime - 86_400;   // a token issued a day ago must still be honoured afterwards
+  await requireMemberSession(db, 'keeps-access', oldSession);
+  await requestMemberData(db, 'keeps-access', 'a@example.test', 'access', undefined);
+  await requestMemberData(db, 'keeps-access', 'a@example.test', 'correction', 'fix my city');
+  // The same session still works for every kind of call, including the ones that require a complete account.
+  await requireMemberSession(db, 'keeps-access', oldSession);
+  const { profiles } = await discoverMembers(db, 'looker', null, 20, authTime);
+  assert.ok(profiles.some(profile => profile.uid === 'keeps-access'), 'the profile stays visible in Discover');
+  assert.ok((await discoverMembers(db, 'keeps-access', null, 20, oldSession)).profiles.length >= 0, 'the member can still browse');
+  await readProfile(db, 'looker', 'keeps-access', authTime);
+  // Nothing about the account or profile changed.
+  const user = (await db.doc('users/keeps-access').get()).data()!;
+  assert.deepEqual(user, before.user, 'no user field was added or changed by the requests');
+  assert.deepEqual((await db.doc('profiles/keeps-access').get()).data(), before.profile);
+  for (const restricting of ['accountStatus', 'minAuthTime', 'deletionPending', 'moderationStatus']) assert.equal(restricting in user, false, `${restricting} was set`);
+  assert.equal((await db.doc('deletionRequests/keeps-access').get()).exists, false);
+  assert.equal((await db.doc('accountDeletionLocks/keeps-access').get()).exists, false);
+  await updateContactPhone(db, 'keeps-access', '+919876543211');   // the member can still manage their own account afterwards
+  // The web and Android clients do not sign out on any failure of these calls (only the auth state listener does, on a denied account read).
+});
