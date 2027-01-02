@@ -21,15 +21,17 @@ export default function CompleteAccountPage() {
 
 function CompleteAccount() {
   const router = useRouter();
-  const { uid, accountStep } = useCurrentUser();
+  const { uid, accountStep, loading } = useCurrentUser();
   const [phone, setPhone] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  // Wait for this page's own read of the member's record: until it loads the step is unknown, not finished.
   useEffect(() => {
-    if (uid && accountStep === 'accept-policies') router.replace('/accept-policies');
-    else if (uid && accountStep === null) router.replace('/onboarding');
-  }, [uid, accountStep, router]);
+    if (loading || !uid) return;
+    if (accountStep === 'accept-policies') router.replace('/accept-policies');
+    else if (accountStep === null) router.replace('/onboarding');
+  }, [loading, uid, accountStep, router]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();

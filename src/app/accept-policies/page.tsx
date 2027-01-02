@@ -23,16 +23,18 @@ export default function AcceptPoliciesPage() {
 
 function AcceptPolicies() {
   const router = useRouter();
-  const { uid, isOnboarded, accountStep } = useCurrentUser();
+  const { uid, isOnboarded, accountStep, loading } = useCurrentUser();
   const [accepted, setAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   // Once the step is satisfied (or another one is now due) move on.
+  // (Wait for this page's own read of the member's record first: until then the step is unknown, not finished.)
   useEffect(() => {
+    if (loading) return;
     if (accountStep === 'complete-account') router.replace('/complete-account');
     else if (accountStep === null && uid) router.replace(isOnboarded ? '/discover' : '/onboarding');
-  }, [accountStep, uid, isOnboarded, router]);
+  }, [loading, accountStep, uid, isOnboarded, router]);
 
   async function accept() {
     if (!accepted || busy || !uid) return;
