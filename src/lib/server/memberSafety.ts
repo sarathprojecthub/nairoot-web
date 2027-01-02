@@ -681,7 +681,7 @@ export async function reportMember(db: Firestore, uid: string, target: string, n
   });
 }
 
-const DATA_REQUEST_TYPES = ['access', 'correction'] as const;
+export const DATA_REQUEST_TYPES = ['access', 'correction'] as const;
 
 /** DPDP data-principal requests (copy of my data / correction). Manual fulfilment within 30 days; one open request per type. */
 export async function requestMemberData(db: Firestore, uid: string, email: string, type: unknown, note: unknown) {

@@ -1,4 +1,5 @@
 import { auth } from './firebase';
+import { memberApiUrl } from './memberApiUrl';
 
 export class MemberApiError extends Error {
   constructor(public status: number, message: string) {
@@ -17,7 +18,7 @@ export async function memberRequest<T>(
   const send = async (refresh: boolean, requestSignal: AbortSignal) => {
     const token = await user.getIdToken(refresh);
     if (auth.currentUser?.uid !== user.uid) throw new MemberApiError(401, 'Sign in to continue.');
-    return fetch(`/api/member/${action}`, {
+    return fetch(memberApiUrl(action, process.env.NEXT_PUBLIC_MEMBER_API_ORIGIN), {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': contentType },
       body, signal: requestSignal,

@@ -1,0 +1,27 @@
+{
+  "contract": "nairroot-member-api",
+  "version": 1,
+  "note": "Single source of truth for the member API used by the website and the Android app. The copy in matrimony-app/contracts must be byte-identical (scripts/check-contract-sync). Adding, renaming or removing an action or field is a contract change: edit this file in both repos and bump version when a change is not backward compatible.",
+  "policyVersion": 2,
+  "marriageAge": { "female": 18, "default": 21 },
+  "dataRequestTypes": ["access", "correction"],
+  "urgentCategories": ["intimate_image", "impersonation", "minor", "threat_or_extortion"],
+  "limits": { "noteMax": 500, "reportNoteMax": 1000, "messageMax": 2000, "profilesMax": 24, "bodyMaxBytes": 8192 },
+  "actions": {
+    "discover":      { "verifiedEmail": false, "request": { "cursor": "optional", "size": "optional" }, "response": ["profiles", "cursor"] },
+    "profile":       { "verifiedEmail": false, "request": { "uid": "required" }, "response": ["profile"] },
+    "profiles":      { "verifiedEmail": false, "request": { "uids": "required" }, "response": ["profiles"] },
+    "introduce":     { "verifiedEmail": true,  "request": { "recipientId": "required", "note": "optional" }, "response": ["id"] },
+    "accept":        { "verifiedEmail": true,  "request": { "introId": "required" }, "response": ["id"] },
+    "decline":       { "verifiedEmail": false, "request": { "introId": "required" }, "response": ["id"] },
+    "message":       { "verifiedEmail": true,  "request": { "convId": "required", "messageId": "required", "text": "required" }, "response": ["id"] },
+    "read":          { "verifiedEmail": false, "request": { "convId": "required", "messageId": "required" }, "response": ["read"] },
+    "report":        { "verifiedEmail": false, "request": { "uid": "required", "note": "optional", "category": "optional" }, "response": ["id"] },
+    "data-request":  { "verifiedEmail": false, "request": { "type": "required", "note": "optional" }, "response": ["id"] },
+    "adult-profile": { "verifiedEmail": false, "request": { "dob": "required" }, "response": ["dob", "age"] },
+    "contact":       { "verifiedEmail": false, "request": { "phone": "required" }, "response": ["phone"] },
+    "delete-account":{ "verifiedEmail": false, "request": { "note": "required" }, "response": ["status"] },
+    "owner-photo":   { "verifiedEmail": false, "request": { "photo": "required" }, "response": ["url"] },
+    "photo":         { "verifiedEmail": false, "request": {}, "binary": "image/jpeg", "response": ["secure_url"] }
+  }
+}
