@@ -42,7 +42,7 @@ d2_build() {
   echo "# record the digest:  $G artifacts docker images list $AR --project=$HOST --include-tags --format='value(version,tags)' | head -3"
 }
 
-d3_deploy() {  # PRIVATE by default (Invoker IAM check on; DEPLOY_ACCESS=--allow-unauthenticated only after acceptance is approved). DEPLOY_EXTRA="--no-traffic --tag=next" first; shift traffic only after d4 + the hosted acceptance suite pass on the tag URL
+d3_deploy() {  # WINDOW_ENV="TEST_WINDOW_EMAILS=a@x,b@y#TEST_WINDOW_UNTIL=<ISO>" adds the tester restriction ('#' separates variables so the list may contain commas). PRIVATE by default (Invoker IAM check on; DEPLOY_ACCESS=--allow-unauthenticated only after acceptance is approved). DEPLOY_EXTRA="--no-traffic --tag=next" first; shift traffic only after d4 + the hosted acceptance suite pass on the tag URL
   budget_gate
   [ -n "$DIGEST" ] || { echo "export DIGEST=sha256:... (from d2) first"; return 1; }
   local origin="https://$SERVICE-$HOST_NUMBER.$REGION.run.app"
@@ -50,7 +50,7 @@ d3_deploy() {  # PRIVATE by default (Invoker IAM check on; DEPLOY_ACCESS=--allow
     --service-account="$RUNTIME_SA" ${DEPLOY_ACCESS:---no-allow-unauthenticated} --ingress=all \
     --min-instances=0 --max-instances=1 --concurrency=10 --cpu=1 --memory=1Gi --timeout=30 --cpu-throttling --no-cpu-boost \
     --labels=env=production,app=nairoot-web ${DEPLOY_EXTRA:-} \
-    --set-env-vars="FIREBASE_ADMIN_PROJECT_ID=nairoot-app,CLOUDINARY_CLOUD_NAME=$CLOUD_NAME,MEMBER_PHOTO_DELIVERY_ORIGIN=$origin,RATE_LIMIT_TRUSTED_PROXY_HOPS=1,$(sed -n 's/^\(NEXT_PUBLIC_FIREBASE_[A-Z_]*=.*\)$/\1/p' <("$HERE/public-build-values-production.sh") | paste -sd, -)" \
+    --set-env-vars="^#^FIREBASE_ADMIN_PROJECT_ID=nairoot-app#CLOUDINARY_CLOUD_NAME=$CLOUD_NAME#MEMBER_PHOTO_DELIVERY_ORIGIN=$origin#RATE_LIMIT_TRUSTED_PROXY_HOPS=1#$(sed -n 's/^\(NEXT_PUBLIC_FIREBASE_[A-Z_]*=.*\)$/\1/p' <("$HERE/public-build-values-production.sh") | paste -sd# -)${WINDOW_ENV:+#$WINDOW_ENV}" \
     --set-secrets="CLOUDINARY_API_KEY=prod-CLOUDINARY_API_KEY:$SECRET_VERSION,CLOUDINARY_API_SECRET=prod-CLOUDINARY_API_SECRET:$SECRET_VERSION,MEMBER_PHOTO_GRANT_KEY=prod-MEMBER_PHOTO_GRANT_KEY:$SECRET_VERSION"
   echo "# NOTE: no FIREBASE_ADMIN_PRIVATE_KEY/CLIENT_EMAIL here: the server refuses keys on Cloud Run and uses the attached service account."
 }
