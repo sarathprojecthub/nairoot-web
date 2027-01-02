@@ -3,9 +3,10 @@ import { decideRestriction, isUrgentCategory, URGENT_CATEGORIES, URGENT_LIMITS }
 import { memberMediaRoot, stagingMediaEnabled } from './mediaNamespace';
 import { authenticatedPhotoPath, photoGrantUrl, type PhotoVariant, type RestrictedPhotoGrant } from './restrictedPhotoToken';
 import { isMemberMessage, messagePolicy, withinWindow } from './messagePolicy';
-import { FieldPath, FieldValue, type DocumentData, type Firestore, type Transaction } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, type DocumentData, type Firestore, type QueryDocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { createHash, randomUUID } from 'node:crypto';
 import { singleFlight } from './inflight';
+import { cohortAllows, cohortMembers } from './testCohort';
 
 const DAY = 86_400_000;
 const LEGACY_PHONE_CUTOFF = 1796688000000;
@@ -101,6 +102,7 @@ async function existingDocs(db: Firestore, tx: Transaction, collection: string, 
 // user and deletion documents instead of reading them a second time, and checks the deletion lock atomically.
 async function requirePair(db: Firestore, tx: Transaction, actor: string, peer: string, visiblePeer = false, authTime?: number) {
   if (actor === peer) throw new MemberError(400, 'Choose another member.');
+  if (!cohortAllows(peer)) throw new MemberError(404, 'Member unavailable.');   // test window: only other testers exist
   const [user, profile, peerUser, peerProfile, outgoingBlock, incomingBlock, actorDeletion, peerDeletion, actorLock] = await tx.getAll(
     db.doc(`users/${actor}`), db.doc(`profiles/${actor}`),
     db.doc(`users/${peer}`), db.doc(`profiles/${peer}`), ...blockRefs(db, actor, peer),
@@ -213,7 +215,7 @@ export async function declineIntroduction(db: Firestore, uid: string, introId: s
   return db.runTransaction(async tx => {
     const ref = db.doc(`introductions/${introId}`);
     const intro = (await tx.get(ref)).data();
-    if (!intro || intro.recipientId !== uid) throw new MemberError(404, 'Introduction unavailable.');
+    if (!intro || intro.recipientId !== uid || !cohortAllows(documentId(intro.senderId))) throw new MemberError(404, 'Introduction unavailable.');
     const [account, profile, deletion] = await tx.getAll(
       db.doc(`users/${uid}`), db.doc(`profiles/${uid}`), db.doc(`deletionRequests/${uid}`),
     );
@@ -389,7 +391,8 @@ export async function markChatRead(db: Firestore, uid: string, convId: string, m
     const ref = db.doc(`conversations/${convId}`);
     const [chat, message] = await tx.getAll(ref, ref.collection('messages').doc(messageId));
     const data = chat.data();
-    if (!data || !Array.isArray(data.participants) || !data.participants.includes(uid)) {
+    if (!data || !Array.isArray(data.participants) || !data.participants.includes(uid)
+        || !data.participants.every((p: unknown) => typeof p === 'string' && cohortAllows(p))) {
       throw new MemberError(404, 'Conversation unavailable.');
     }
     if (!message.exists || !data.unreadCounts?.[uid]) return { read: false };
@@ -508,7 +511,7 @@ export async function authorizeRestrictedPhoto(db: Firestore, grant: RestrictedP
 
 export async function readProfiles(db: Firestore, uid: string, input: unknown, authTime: number) {
   if (!Array.isArray(input) || input.length > 24) throw new MemberError(400, 'Choose up to 24 profiles.');
-  const targets = [...new Set(input.map(documentId))].filter(target => target !== uid);
+  const targets = [...new Set(input.map(documentId))].filter(target => target !== uid && cohortAllows(target));
   return db.runTransaction(async tx => {
     const [viewer, ownProfile, deletion, lock] = await tx.getAll(
       db.doc(`users/${uid}`), db.doc(`profiles/${uid}`), db.doc(`deletionRequests/${uid}`), db.doc(`accountDeletionLocks/${uid}`),
@@ -541,6 +544,12 @@ export async function readProfiles(db: Firestore, uid: string, input: unknown, a
   }, { readOnly: true });
 }
 
+async function testerDiscoverDocs(db: Firestore, tx: Transaction, ids: string[], gender: string) {
+  if (!ids.length) return [] as QueryDocumentSnapshot[];
+  const snaps = await tx.getAll(...ids.map(id => db.doc(`profiles/${id}`)));
+  return snaps.filter(snap => snap.exists && snap.get('isVisible') === true && snap.get('gender') === gender) as unknown as QueryDocumentSnapshot[];
+}
+
 export async function discoverMembers(db: Firestore, uid: string, cursor: unknown, size: number, authTime: number) {
   return db.runTransaction(async tx => {
     const [viewer, profile, deletion, lock] = await tx.getAll(
@@ -563,7 +572,8 @@ export async function discoverMembers(db: Firestore, uid: string, cursor: unknow
       if (typeof c.createdAt !== 'number' || !Number.isFinite(c.createdAt)) throw new MemberError(400, 'Invalid cursor.');
       query = query.startAfter(c.createdAt, documentId(c.id));
     }
-    const { docs } = await tx.get(query);
+    const scope = cohortMembers();   // test window: read ONLY the other testers' profiles, never the genuine collection
+    const docs = scope ? await testerDiscoverDocs(db, tx, scope.filter(id => id !== uid), gender) : (await tx.get(query)).docs;
     const candidates = docs.filter(doc => doc.id !== uid && adultProfile(doc.data())
       && !(Array.isArray(user?.hiddenProfileIds) && user.hiddenProfileIds.includes(doc.id)));
     const users = candidates.length ? await tx.getAll(...candidates.map(doc => db.doc(`users/${doc.id}`)), {
@@ -579,7 +589,7 @@ export async function discoverMembers(db: Firestore, uid: string, cursor: unknow
         ? [memberProfile(doc.id, doc.data(), false, uid, 'card')] : [],
     );
     const last = docs.at(-1);
-    return { profiles, cursor: docs.length === size && last ? { id: last.id, createdAt: last.get('createdAt') } : null };
+    return { profiles, cursor: !scope && docs.length === size && last ? { id: last.id, createdAt: last.get('createdAt') } : null };
   }, { readOnly: true });
 }
 
@@ -647,6 +657,7 @@ async function urgentReport(db: Firestore, uid: string, target: string, note: un
 }
 
 export async function reportMember(db: Firestore, uid: string, target: string, note: unknown, category?: unknown) {
+  if (!cohortAllows(target)) throw new MemberError(404, 'Report unavailable.');   // a tester can never open a case against a genuine member
   if (category !== undefined) {
     if (!isUrgentCategory(category)) throw new MemberError(400, 'Choose a valid report category.');
     return urgentReport(db, uid, target, note, category);

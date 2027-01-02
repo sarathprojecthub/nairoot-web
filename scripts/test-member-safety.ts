@@ -9,6 +9,7 @@ import {
 } from '../src/lib/server/memberSafety';
 import { uploadPhoto } from '../src/lib/server/memberPhoto';
 import { ReviewError, reviewUrgentReport } from '../src/lib/server/urgentReportReview';
+import { inCohort } from '../src/lib/server/testCohort';
 
 if (!/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '')) {
   throw new Error('These tests require a loopback Firestore emulator.');
@@ -551,3 +552,52 @@ test('data requests are member-scoped, idempotent while open, limited and never 
   assert.equal((await db.doc('profiles/dpdp-member').get()).get('name'), 'dpdp-member');
 });
 
+
+test('test window: testers can discover and interact only with other testers; genuine members stay unreachable in every direction', async () => {
+  await Promise.all([
+    member('tw-m', 'male', { createdAt: 9e12 }), member('tw-f', 'female', { name: 'tester-f', createdAt: 9e12 }),
+    member('tw-genuine-f', 'female', { name: 'genuine-f', photos: [primary], createdAt: 9e12 }), member('tw-genuine-m', 'male', { createdAt: 9e12 }),
+  ]);
+  const cohort = new Set(['tw-m', 'tw-f']);
+  const asTester = <T>(work: () => Promise<T>) => inCohort(cohort, work);
+  const notFound = rejectsWith(404);
+
+  // control: without a window the genuine profile is discoverable, so the filter below is the window's doing
+  const open = await discoverMembers(db, 'tw-m', null, 20, authTime);
+  assert.ok(open.profiles.some(profile => profile.uid === 'tw-genuine-f'));
+
+  const found = await asTester(() => discoverMembers(db, 'tw-m', null, 20, authTime));
+  assert.deepEqual(found.profiles.map(profile => profile.uid), ['tw-f']);
+  assert.equal(found.cursor, null);
+  assert.equal((await asTester(() => readProfile(db, 'tw-m', 'tw-f', authTime))).profile.uid, 'tw-f');
+  await assert.rejects(asTester(() => readProfile(db, 'tw-m', 'tw-genuine-f', authTime)), notFound);
+  const batch = await asTester(() => readProfiles(db, 'tw-m', ['tw-genuine-f', 'tw-f'], authTime));
+  assert.deepEqual(batch.profiles.map(profile => profile.uid), ['tw-f']);
+
+  // introductions and messages: outward to a genuine member is refused and writes nothing
+  await assert.rejects(asTester(() => createIntroduction(db, 'tw-m', 'tw-genuine-f', 'hello')), notFound);
+  assert.equal((await db.collection('introductions').where('senderId', '==', 'tw-m').where('recipientId', '==', 'tw-genuine-f').get()).size, 0);
+  await asTester(() => createIntroduction(db, 'tw-m', 'tw-f', 'hello'));
+
+  // inward: a genuine member's pending introduction to a tester (created by the old app) cannot be accepted or declined in the window
+  await db.doc('introductions/tw-from-genuine').set({ id: 'tw-from-genuine', senderId: 'tw-genuine-m', recipientId: 'tw-f', status: 'pending', createdAt: Date.now(), expiresAt: Date.now() + 86_400_000 });
+  await assert.rejects(asTester(() => acceptIntroduction(db, 'tw-f', 'tw-from-genuine')), notFound);
+  await assert.rejects(asTester(() => declineIntroduction(db, 'tw-f', 'tw-from-genuine')), notFound);
+  assert.equal((await db.doc('introductions/tw-from-genuine').get()).get('status'), 'pending');
+
+  // an existing conversation with a genuine member cannot be read from, marked read, or written to
+  const convId = 'twconversationgenuine1';
+  await db.doc(`conversations/${convId}`).set({ id: convId, participants: ['tw-f', 'tw-genuine-m'], status: 'active', unreadCounts: { 'tw-f': 1 }, lastMessageId: 'm1' });
+  await db.doc(`conversations/${convId}/messages/m1`).set({ id: 'm1', senderId: 'tw-genuine-m', text: 'hi', createdAt: 1 });
+  await assert.rejects(asTester(() => markChatRead(db, 'tw-f', convId, 'm1')), notFound);
+  await assert.rejects(asTester(() => sendMessage(db, 'tw-f', convId, 'abcdefghij0123456789', 'hello')), notFound);
+  assert.equal((await db.doc(`conversations/${convId}`).get()).get('unreadCounts')['tw-f'], 1);
+
+  // reports: a tester cannot open a case (normal or urgent) against a genuine member, and the genuine profile is never restricted
+  await assert.rejects(asTester(() => reportMember(db, 'tw-m', 'tw-genuine-f', 'spam')), notFound);
+  await assert.rejects(asTester(() => reportMember(db, 'tw-m', 'tw-genuine-f', 'x', 'intimate_image')), notFound);
+  assert.equal((await db.collection('reports').where('reporterId', '==', 'tw-m').get()).size, 0);
+  assert.equal((await db.doc('profiles/tw-genuine-f').get()).get('isVisible'), true);
+  // ...but they can report another tester (needed for the urgent-report device test)
+  await asTester(() => reportMember(db, 'tw-m', 'tw-f', 'test report'));
+});

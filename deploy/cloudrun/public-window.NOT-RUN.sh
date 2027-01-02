@@ -6,7 +6,8 @@
 #  * Cloud Run IAM is per SERVICE: an allUsers grant makes EVERY URL public at once - the default service URLs (both forms), every tag URL -
 #    and each URL serves whatever revision it points at. So before any grant, w1_open REFUSES unless every revision that can receive a
 #    request (any traffic percentage or any tag) (a) carries a non-empty TEST_WINDOW_EMAILS, (b) runs an approved image digest that contains
-#    the allowlist check (WIN_DIGESTS), (c) is not a "latest revision" route, and the service has IAM checking enabled;
+#    the allowlist check (WIN_DIGESTS), (c) has a TEST_WINDOW_UNTIL hard stop that ends no earlier than the window and at most 90 min after it,
+#    (d) is not a "latest revision" route, and the service has IAM checking enabled;
 #  * the tester list lives only in the revision environment (never committed, never printed);
 #  * the grant EXPIRES by itself (IAM condition) and w1_open checks the condition attached, else closes at once; w2_close removes it early;
 #  * emergency stop = ingress=internal (measured ~3-4 s) then binding removal.
@@ -38,13 +39,19 @@ print('BAD|'+'; '.join(bad) if bad else 'OK|'+' '.join(sorted(set(n for n in nam
   [ -n "${WIN_DIGESTS:-}" ] || { echo "REFUSING: set WIN_DIGESTS=sha256:<approved image digest>[,<digest>...] (the build that contains the tester check)"; return 1; }
   local r ok=1
   for r in $revs; do
-    local res; res="$($G run revisions describe "$r" --project="$HOST" --region="$REGION" --format=json | WIN_DIGESTS="$WIN_DIGESTS" python3 -c "
-import json,os,sys
+    local res; res="$($G run revisions describe "$r" --project="$HOST" --region="$REGION" --format=json | WIN_DIGESTS="$WIN_DIGESTS" CHECK_MINUTES="${CHECK_MINUTES:-0}" python3 -c "
+import json,os,sys,time,datetime
 d=json.load(sys.stdin); c=d['spec']['containers'][0]
 env={e['name']:e.get('value','') for e in c.get('env',[])}
 dig=c['image'].split('@')[-1]
 why=[]
 if not env.get('TEST_WINDOW_EMAILS','').strip(): why.append('no TEST_WINDOW_EMAILS')
+u=env.get('TEST_WINDOW_UNTIL','').strip(); need=int(os.environ.get('CHECK_MINUTES','0'))*60
+try: at=float(u) / 1000 if u.isdigit() else datetime.datetime.fromisoformat(u.replace('Z','+00:00')).timestamp()
+except Exception: at=None
+if at is None: why.append('no valid TEST_WINDOW_UNTIL (application hard stop)')
+elif at < time.time()+need: why.append('TEST_WINDOW_UNTIL is before the requested window ends')
+elif at > time.time()+need+5400: why.append('TEST_WINDOW_UNTIL is more than 90 min after the window ends')
 if dig not in [x.strip() for x in os.environ['WIN_DIGESTS'].split(',') if x.strip()]: why.append('image digest not approved ('+dig[:19]+')')
 print('OK' if not why else 'NO: '+', '.join(why))")"
     echo "  reachable revision $r -> $res"; [ "$res" = OK ] || ok=0
@@ -68,7 +75,8 @@ print('\n'.join(sorted(x for x in u if x)))"
 w0_deploy_note() {
   cat <<TXT
 # 1) Deploy the window revision (private, no traffic). The tester list goes into ITS environment only:
-#    DIGEST=sha256:... DEPLOY_EXTRA="--no-traffic --tag=win --set-env-vars=TEST_WINDOW_EMAILS=tester1@example,tester2@example" deploy-production.NOT-RUN.sh d3_deploy
+#    DIGEST=sha256:... DEPLOY_EXTRA="--no-traffic --tag=win --set-env-vars=TEST_WINDOW_EMAILS=tester1@example,tester2@example,TEST_WINDOW_UNTIL=<ISO time = planned close + up to 30 min>" deploy-production.NOT-RUN.sh d3_deploy
+#    TEST_WINDOW_UNTIL is an application-level hard stop: after it the API refuses everyone even if the IAM expiry failed. Deploy shortly before the window.
 #    (d3_deploy's own --set-env-vars list must include the normal variables too: set TEST_WINDOW_EMAILS in that same list, do not add a second flag.)
 # 2) Note the new revision name, then run w0b_route with WIN_REV=<that name>.
 # Revisions created before this build (00001, 00002, 00003) have no TEST_WINDOW_EMAILS and must never be reachable while the grant exists.
@@ -85,7 +93,7 @@ w0b_route() {   # still private: point the default URLs and the test tag at the 
 w1_open() {
   guard; [[ "$MINUTES" =~ ^[0-9]+$ ]] && [ "$MINUTES" -ge 5 ] && [ "$MINUTES" -le 180 ] || { echo "MINUTES must be 5..180"; exit 1; }
   [ -n "$(tagurl)" ] || { echo "no revision tagged $TAG"; exit 1; }
-  assert_restricted || exit 1
+  CHECK_MINUTES="$MINUTES" assert_restricted || exit 1
   local expiry; expiry="$(python3 -c "import datetime;print((datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=$MINUTES)).strftime('%Y-%m-%dT%H:%M:%SZ'))")"
   echo "# window closes by itself at $expiry (IAM condition) and with w2_close"
   run $G run services add-iam-policy-binding "$SERVICE" --project="$HOST" --region="$REGION" --member=allUsers --role=roles/run.invoker \
