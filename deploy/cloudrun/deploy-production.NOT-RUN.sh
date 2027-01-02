@@ -50,7 +50,7 @@ d3_deploy() {  # WINDOW_ENV="TEST_WINDOW_EMAILS=a@x,b@y#TEST_WINDOW_UNTIL=<ISO>"
     --service-account="$RUNTIME_SA" ${DEPLOY_ACCESS:---no-allow-unauthenticated} --ingress=all \
     --min-instances=0 --max-instances=1 --concurrency=10 --cpu=1 --memory=1Gi --timeout=30 --cpu-throttling --no-cpu-boost \
     --labels=env=production,app=nairoot-web ${DEPLOY_EXTRA:-} \
-    --set-env-vars="^#^FIREBASE_ADMIN_PROJECT_ID=nairoot-app#CLOUDINARY_CLOUD_NAME=$CLOUD_NAME#MEMBER_PHOTO_DELIVERY_ORIGIN=$origin#RATE_LIMIT_TRUSTED_PROXY_HOPS=1#$(sed -n 's/^\(NEXT_PUBLIC_FIREBASE_[A-Z_]*=.*\)$/\1/p' <("$HERE/public-build-values-production.sh") | paste -sd# -)${WINDOW_ENV:+#$WINDOW_ENV}" \
+    --set-env-vars="^#^FIREBASE_ADMIN_PROJECT_ID=nairoot-app#CLOUDINARY_CLOUD_NAME=$CLOUD_NAME#MEMBER_PHOTO_DELIVERY_ORIGIN=$origin#RATE_LIMIT_TRUSTED_PROXY_HOPS=1#SERVICE_ROLE=member#MEMBER_API_ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?export ALLOWED_ORIGINS (exact https origins of the website, comma separated; e.g. https://nairoot-web.vercel.app)}#$(sed -n 's/^\(NEXT_PUBLIC_FIREBASE_[A-Z_]*=.*\)$/\1/p' <("$HERE/public-build-values-production.sh") | paste -sd# -)${WINDOW_ENV:+#$WINDOW_ENV}" \
     --set-secrets="CLOUDINARY_API_KEY=prod-CLOUDINARY_API_KEY:$SECRET_VERSION,CLOUDINARY_API_SECRET=prod-CLOUDINARY_API_SECRET:$SECRET_VERSION,MEMBER_PHOTO_GRANT_KEY=prod-MEMBER_PHOTO_GRANT_KEY:$SECRET_VERSION"
   echo "# NOTE: no FIREBASE_ADMIN_PRIVATE_KEY/CLIENT_EMAIL here: the server refuses keys on Cloud Run and uses the attached service account."
 }
